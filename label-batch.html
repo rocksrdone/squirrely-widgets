@@ -681,7 +681,9 @@ function neededQty(row) {
   return Math.max(0, Number(st.qty) || 0);
 }
 function fromStockQty(row) {
-  if (!S.netOffOnHand) return 0;
+  // Barcode labels are only ever printed on demand for that customer —
+  // never pulled from the plain-label shelf.
+  if (!S.netOffOnHand || row.barcodeMode) return 0;
   return Math.min(neededQty(row), onHandFor(row));
 }
 
@@ -720,6 +722,7 @@ async function adjustGroupOnHand(groupKey) {
   const jobs = [];
   g.rows.forEach(r => {
     if (!r.recipeId) return;
+    if (r.barcodeMode) return;            // printed for one customer, never shelf stock
     const printed = effectiveQty(r);
     if (!printed) return;
     jobs.push({ row: r, next: onHandFor(r) + printed });
@@ -775,6 +778,8 @@ async function reconcileLabelUsage(problems, opts) {
 
   const lineById = {};
   S.lines.forEach(l => { lineById[l.id] = l; });
+  const orderByIdLB = {};
+  (S.orders || []).forEach(o => { orderByIdLB[o.id] = o; });
   const pending = [];        // allocation rows to flag
   const byRecipe = new Map();
   (t.id || []).forEach((id, i) => {
@@ -782,6 +787,9 @@ async function reconcileLabelUsage(problems, opts) {
     if (allocBucketLB(columnAsArray(t, c.status)[i]) !== 'boxed') return;
     const line = lineById[getRefId(columnAsArray(t, c.line)[i])];
     if (!line || !line.recipeId) return;
+    // Barcode customers get on-demand labels, so their spools never drew
+    // from Label_Stock — flag the row but subtract nothing.
+    if (wantsBarcode(customerForOrder(orderByIdLB[line.woId]))) { pending.push(id); return; }
     const qty = Number(columnAsArray(t, c.qty)[i]) || 0;
     if (qty <= 0) { pending.push(id); return; }                       // flag it, nothing to subtract
     pending.push(id);
@@ -1192,10 +1200,15 @@ function currentRows() {
     const orderById = {};
     S.orders.forEach(o => { orderById[o.id] = o; });
     const byRecipe = new Map();
+    const barcodeRows = [];
     S.lines.forEach(l => {
       if (!l.qty) return;
       const o = orderById[l.woId];
       if (!o || (o.status && o.status !== 'Active')) return;
+      // A barcode customer's labels carry their own code: keep each line on
+      // its own row so it prints with the barcode and never merges with
+      // (or draws from) plain shelf labels.
+      if (wantsBarcode(customerForOrder(o))) { barcodeRows.push(rowFromLine(l)); return; }
       /* Keyed on the colourway AND the printed name, not the colourway alone.
          Two customers can order the same colourway and have asked for
          different one-time names on it — merging those into one row would
@@ -1222,7 +1235,7 @@ function currentRows() {
         defaultQty: e.qty, stock: r ? r.stock : 0,
         orderNum: '', custName: '', orderCount: e.orders.size,
       };
-    }).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    }).concat(barcodeRows).sort((a, b) => String(a.name).localeCompare(String(b.name)));
   }
   if (S.mode === 'free') {
     // Anything at all, order or no order.
@@ -1243,7 +1256,7 @@ function currentRows() {
     }));
 }
 function stateFor(row) {
-  if (!S.rowState[row.rowKey]) S.rowState[row.rowKey] = { include: !row.sheetOnHand, qty: row.defaultQty };
+  if (!S.rowState[row.rowKey]) S.rowState[row.rowKey] = { include: row.barcodeMode || !row.sheetOnHand, qty: row.defaultQty };
   return S.rowState[row.rowKey];
 }
 /* "Sheet on hand" sets the DEFAULT (don't reprint what you already printed),
@@ -1876,7 +1889,7 @@ function groupHtml(g) {
       <td><div class="colorway">${esc(r.name)}</div><div class="sku">${esc(r.sku || '')}</div></td>
       <td>${r.fiber ? `<span class="fiber-tag">${esc(fiberCode(r.fiber) || r.fiber)}</span>` : ''}</td>
       <td class="col-num"><input class="qty-input" data-qty="${esc(r.rowKey)}" value="${esc(st.qty)}"></td>
-      ${manual ? '' : `<td class="col-stock">
+      ${manual ? '' : r.barcodeMode ? `<td class="col-stock"><span class="hint-num" title="Barcode labels are printed for this customer every time, never taken from shelf stock">printed on demand</span></td>` : `<td class="col-stock">
         <div class="onhand-cell">
           <input class="qty-input onhand ${onHand ? 'has' : ''}" data-onhand="${esc(r.rowKey)}"
             value="${onHand}" ${S.hasLabelStock && r.recipeId ? '' : 'disabled'}
