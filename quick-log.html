@@ -7,6 +7,7 @@
 <title>Quick Log</title>
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
 <script src="settings.js?v=20261101"></script>
+<script src="close-check.js?v=20261202"></script>
 <script src="stock-ops.js?v=20261101"></script>
 <style>
   :root {
@@ -1003,14 +1004,30 @@ async function closeOrder(woId) {
   const col = S.cols && S.cols.WO && S.cols.WO.status;
   if (!o || !col) { showToast('No Status column on Work_Orders'); return; }
   const who = [o.num, o.custName].filter(Boolean).join(' — ') || 'this order';
-  if (!confirm(`Close ${who}?\n\nUse this for an order that has already shipped. Status becomes "${CLOSED_STATUS}" and it leaves Quick Log, Order Picker and Order Overview. Allocations and lots are not touched.\n\nReopen it from Order Picker, or undo it here.`)) return;
+  /* Shows what's unfinished first (close-check.js). No confirm(): a native
+     dialog can freeze the Grist iframe. */
+  let packIds = [], packedStatus = 'Packed', prevStatus = {};
+  if (window.OrderCloseCheck) {
+    const r = await OrderCloseCheck.prompt(woId, who);
+    if (r.choice === 'cancel') return;
+    if (r.choice === 'pack-close') {
+      packIds = r.packIds; packedStatus = r.packedStatus;
+      const t = await grist.docApi.fetchTable('Lot_Allocations');
+      packIds.forEach(id => { const i = t.id.indexOf(id); prevStatus[id] = i >= 0 ? t.Status[i] : ''; });
+    }
+  }
   const before = o.status || '';
   try {
-    await grist.docApi.applyUserActions([['UpdateRecord', 'Work_Orders', woId, { [col]: CLOSED_STATUS }]]);
+    const acts = [];
+    if (packIds.length) acts.push(['BulkUpdateRecord', 'Lot_Allocations', packIds, { Status: packIds.map(() => packedStatus) }]);
+    acts.push(['UpdateRecord', 'Work_Orders', woId, { [col]: CLOSED_STATUS }]);
+    await grist.docApi.applyUserActions(acts);
+    const inverse = [['UpdateRecord', 'Work_Orders', woId, { [col]: before }]];
+    if (packIds.length) inverse.push(['BulkUpdateRecord', 'Lot_Allocations', packIds, { Status: packIds.map(id => prevStatus[id]) }]);
     S.log.unshift({
-      text: `${o.num || 'Order'} closed`,
+      text: `${o.num || 'Order'} closed${packIds.length ? ` (${packIds.length} allocation(s) marked packed)` : ''}`,
       cls: '',
-      inverse: [['UpdateRecord', 'Work_Orders', woId, { [col]: before }]],
+      inverse,
     });
     showToast('Closed ✓');
     await loadAll();

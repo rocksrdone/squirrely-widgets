@@ -63,6 +63,7 @@ No keys, document ids or customer data belong in this repo — it is public. Wid
 - `settings.js` — reads the `Settings` table (key/value) with defaults, so a missing setting never breaks a widget.
 - `stock-ops.js` — lot stock moves and reservations (on hand, hank, vendor, retail, made), shared by Jobs, Lot Desk, Stock Pull, Wind & Box, Quick Log and others.
 - `label-draw.js` — label and barcode drawing shared by Label Batch and Barcode Desk.
+- `close-check.js` — the "is this order finished?" panel shown before Close order in Order Picker and Quick Log (unpacked spools, unfilled lines, payment, shipment), with Mark packed & close.
 - `bag-cards.js`, `photo-push.js`, `photo-status.js`, `dye-mix.js` — bag cards, photo upload/status and dye-mix maths.
 
 `retired/` holds widgets no longer on any page. `n8n/` holds workflow builders.

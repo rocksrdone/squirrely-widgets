@@ -7,6 +7,7 @@
 <title>Order Picker</title>
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
 <script src="settings.js?v=20261101"></script>
+<script src="close-check.js?v=20261202"></script>
 <script src="photo-status.js"></script>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Libre+Baskerville:ital,wght@0,700;1,400&family=Inter:wght@300;400;500;600&display=swap');
@@ -881,6 +882,27 @@ function armButton(btn, label, title) {
 async function closeOrder(id, btn) {
   const o = allOrders.find(x => x.id === id);
   if (!o) return;
+  /* Show what's unfinished first (unpacked spools, unfilled lines, payment,
+     shipment) — see close-check.js. Falls back to the old click-twice if the
+     shared script didn't load. */
+  if (window.OrderCloseCheck) {
+    const label = [o.orderNumber, o.customerName].filter(Boolean).join(' — ');
+    const r = await OrderCloseCheck.prompt(id, label);
+    if (r.choice === 'cancel') return;
+    if (r.choice === 'pack-close' && r.packIds.length) {
+      try {
+        await grist.docApi.applyUserActions([['BulkUpdateRecord', 'Lot_Allocations', r.packIds,
+          { Status: r.packIds.map(() => r.packedStatus) }]]);
+      } catch (e) {
+        console.error('Could not mark packed', e);
+        alert('Could not mark the spools packed — nothing was closed.');
+        return;
+      }
+    }
+    await setOrderStatus(id, CLOSED_STATUS);
+    if (r.choice === 'pack-close') await loadOrders();
+    return;
+  }
   const out = outstandingText(id);
   const title = `Status becomes "${CLOSED_STATUS}" and it leaves the active lists.` +
     (out ? ` Still outstanding: ${out} — fine for hand-made items; production records are left as they are.` : '') +
