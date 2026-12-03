@@ -338,6 +338,38 @@
   /* Turn a plan into Grist actions plus their inverse, for undo.
      plan = { orders:[{lineId, qty, form:'hank'|'wound'}], backWound, backHank,
               binId, listVendor, shortMeans:'later'|'final' }            */
+  /* Put-away jobs aimed at an order's box ("→ order 1096 …", bin O-HBO-1096)
+     are pointless once that order is closed — it shipped. Jobs, Lot Desk and
+     Day Board call this before listing jobs: any such job still "To do" is
+     marked Done with a note, so stale jobs drop off on their own. Writes only
+     when there is something to close; never touches back-stock jobs. */
+  async function closeJobsForClosedOrders(docApi) {
+    let t, wo;
+    try { [t, wo] = await Promise.all([docApi.fetchTable('Worker_Tasks'), docApi.fetchTable('Work_Orders')]); }
+    catch (e) { return 0; }
+    if (!t || !t.Status || !wo || !wo.Order_Number || !wo.Status) return 0;
+    const closed = new Set(), open = new Set();
+    wo.id.forEach((id, i) => {
+      const n = String(wo.Order_Number[i] || '').trim(); if (!n) return;
+      (/closed/i.test(String(wo.Status[i] || '')) ? closed : open).add(n);
+    });
+    const ids = [];
+    t.id.forEach((id, i) => {
+      if (String(t.Status[i] || '') !== 'To do') return;
+      if (t.Type && !/put away/i.test(String(t.Type[i] || ''))) return;
+      const ins = String((t.Instruction || [])[i] || ''), bin = String((t.Bin || [])[i] || '');
+      let num = (ins.match(/→\s*order\s+(\S+)/i) || [])[1] || '';
+      if (!num) { const m = bin.match(/^O-[^-]+-(.+)$/i); if (m) num = m[1]; }
+      if (num && closed.has(num) && !open.has(num)) ids.push(id);
+    });
+    if (!ids.length) return 0;
+    const f = { Status: ids.map(() => 'Done') };
+    if (t.Done_At) f.Done_At = ids.map(() => Math.floor(Date.now() / 1000));
+    if (t.Worker_Note) f.Worker_Note = ids.map(() => 'Closed automatically — that order is closed');
+    try { await docApi.applyUserActions([['BulkUpdateRecord', 'Worker_Tasks', ids, f]]); } catch (e) { return 0; }
+    return ids.length;
+  }
+
   function putAwayActions(model, lot, plan) {
     const { L, A } = model.cols;
     const lines = {};
@@ -1646,6 +1678,6 @@
 
   root.StockOps = { stock2Cols, stock2Row, stock2Held, stockMove, stockSet, STOCK2_NOT_READY, vendorCheck, vendorSet, vendorGristFix, lotCountFix, lotSetActions, lotDeleteActions, vendorResetToStore, makeLeFromLot, openVendorStock, taskCols, taskFields, loadTaskCols, pdfLib, pdfSafe, downloadPdf, ymd, extraPots, printExtraPots,
     staleLots,
-    load, defaultPlan, suggestBin, binFillFor, putAwayActions, applyPutAway, logPot, openLogPot,
+    load, defaultPlan, suggestBin, binFillFor, putAwayActions, closeJobsForClosedOrders, applyPutAway, logPot, openLogPot,
     orderBinCode, fiberCode, esc, num, ORDER_STATUS_HANK, ORDER_STATUS_WOUND };
 })(typeof window !== 'undefined' ? window : globalThis);
