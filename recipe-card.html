@@ -8,6 +8,7 @@
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
 <script src="settings.js"></script>
 <script src="dye-mix.js"></script>
+<script src="stock-ops.js?v=20261203b"></script>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Inter:wght@300;400;500;600&display=swap');
 
@@ -877,6 +878,20 @@ function closeLightbox() {
 
 let currentYardage = 100;
 let currentRecipe = null;
+/* Log this pot: the same "Log a pot" box as the Lot Desk and Morning Batch
+   Planning (StockOps.openLogPot), opened with this recipe already picked and
+   the spools worked out from the yardage set above (100 yd a spool, 150 for
+   E nylon). It makes a lot with no order — the Lot Desk puts it away. */
+function logThisPot() {
+  if (!window.StockOps || !currentRecipe) return;
+  const fib = String(currentRecipe.Fiber_Type || '');
+  const per = /^e\s*nylon$|^en$/i.test(fib.trim()) ? 150 : 100;
+  const spools = currentYardage ? Math.round(currentYardage / per) : 0;
+  StockOps.openLogPot(grist.docApi, (r, recipe) => {
+    const el = document.getElementById('potMsg');
+    if (el) el.textContent = 'Logged ' + r.lotNumber + ' — ' + r.spools + ' spools' + (r.onShelf ? ' · in back stock' : ' · on the Lot Desk');
+  }, { recipeId: currentRecipe.id, spools });
+}
 let currentComponents = [];
 let setupOpen = false;   // the dye mix / premade-locations pop-out
 function openSetup() {
@@ -1590,6 +1605,9 @@ function renderLeft() {
 
     <button class="setup-btn" onclick="openSetup()">🧪 Setup — dye mix &amp; where the dyes are
       <span class="sb-meta">${comps.length} dye${comps.length === 1 ? '' : 's'} · ${currentYardage} yd ›</span></button>
+
+    <button class="setup-btn" onclick="logThisPot()" title="Dyed this without an order? Log it — it goes to the Lot Desk to be put away, nothing is assigned to an order">🧺 Log this pot — no order
+      <span class="sb-meta" id="potMsg">goes to the Lot Desk ›</span></button>
 
     <div class="slabel" style="margin-top:4px;">Application steps</div>
     <div class="steps-list" id="stepsList">

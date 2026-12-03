@@ -625,7 +625,10 @@
 
   /* The pop-up both pages use. Self-contained (it brings its own styles), so
      the Lot Desk and Morning Batch Planning show exactly the same thing. */
-  async function openLogPot(docApi, onDone) {
+  /* opts (optional): { recipeId, spools } — open with that colourway already
+     picked (Recipe Card's "Log this pot") and the spool count filled in. */
+  async function openLogPot(docApi, onDone, opts) {
+    opts = opts || {};
     if (!document.getElementById('so-pot-style')) {
       const st = document.createElement('style'); st.id = 'so-pot-style';
       st.textContent = `
@@ -828,6 +831,15 @@
         ready();
       }
     };
+    // Opened from a recipe: pick it and fill the spools now that everything is wired.
+    const potOpts = opts;
+    if (potOpts.recipeId) {
+      const pre = recipes.find(r => r.id === potOpts.recipeId);
+      if (pre) {
+        if (potOpts.spools > 0) $('so-n').value = Math.round(potOpts.spools);
+        choose(pre);
+      }
+    }
   }
 
 
