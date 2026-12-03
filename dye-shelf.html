@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dye Shelf</title>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<script src="settings.js"></script>
+<!--
+  Dye Shelf — the made-dye (solution) shelf, for whoever is putting jars away.
+
+  A worker station in the style of Wind & Box: big buttons, one job per tab,
+  nothing that can do real damage. Dye Stock stays the full tool (merging,
+  dates, bulk moves, sequencing); this page only does what someone at the
+  shelf all day needs:
+
+    1 · To put away — jars mixed but not on the shelf yet (no bin, or a code
+        that isn't a real bin). Each shows the bin it should go in, by the
+        same rule Dye Stock and Batch Assignment use: with the same dye, then
+        near dyes it's used with, one-offs to a catch-all bin, otherwise the
+        next open bin. Tap to confirm, or pick another bin. Fix the mL if the
+        jar says something different.
+    2 · On the shelf — the rack as it really is (rows A–D, positions 1–4).
+        Tap a bin to see its jars: ✓ looks right (stamps Last_Checked), fix
+        the mL, moved to another bin, or discard (dried up, contaminated…).
+        Discards are kept in Dye_Discards with the reason and the jar's age,
+        so dyes that keep drying out show up.
+    3 · Found a jar — on the shelf but not in Grist: pick the dye, the mL and
+        the bin.
+
+  Every change can be undone from the list at the top until the page reloads.
+  Never uses confirm()/prompt(): a native dialog can freeze a Grist iframe.
+
+  Needs: Dyes, Dye_Stock (Dye, Quantity_mL, Mixed_Date, Bin_Location,
+  Last_Checked), Recipe_Dye_Components, Dye_Discards. Bin codes S-A1…: the
+  normBin/dyeBinCode block below is shared with Dye Stock — keep identical.
+-->
+<style>
+  :root {
+    --ink: #3A3028; --rule: #DDD3C7; --paper: #FDFBF7; --muted: #8B7D72;
+    --teal: #2A6B6B; --teal-light: #E4F0EF;
+    --done-bg: #E8F3E8; --done-text: #2D6A2D;
+    --warn-bg: #FBF0E4; --warn-text: #8B5A2A;
+    --bad-bg: #FBF2F0; --bad: #8B3A2A;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px; background: var(--paper); color: var(--ink);
+    font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 14px; }
+  .title { font-size: 17px; font-weight: 700; margin-bottom: 8px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 6px; }
+  .tab { flex: 1; font: inherit; font-weight: 600; font-size: 14px; padding: 12px 8px; border-radius: 8px;
+    border: 1.5px solid var(--rule); background: white; color: var(--ink); cursor: pointer; }
+  .tab.on { background: var(--teal); border-color: var(--teal); color: white; }
+  .tab .n { display: inline-block; min-width: 22px; padding: 1px 7px; border-radius: 10px; background: rgba(0,0,0,.08); font-size: 12px; margin-left: 4px; }
+  .tab.on .n { background: rgba(255,255,255,.25); }
+  .hint { font-size: 12px; color: var(--muted); margin: 4px 2px 10px; }
+  .search { width: 100%; font: inherit; font-size: 15px; padding: 11px 12px; border: 1.5px solid var(--rule); border-radius: 8px; background: white; color: var(--ink); margin-bottom: 10px; }
+  .done-line { display: flex; justify-content: space-between; gap: 10px; align-items: center; background: var(--done-bg); color: var(--done-text);
+    border-radius: 6px; padding: 7px 10px; margin-bottom: 5px; font-size: 13px; }
+  .undo { cursor: pointer; text-decoration: underline; font-size: 12px; white-space: nowrap; }
+  .card { background: white; border: 1.5px solid var(--rule); border-radius: 10px; padding: 12px; margin-bottom: 8px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .sw { width: 38px; height: 38px; border-radius: 50%; border: 2px solid rgba(0,0,0,.12); flex: 0 0 auto; }
+  .who { flex: 1 1 200px; min-width: 0; }
+  .who b { font-size: 16px; }
+  .who .d { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .age-bad { color: var(--bad); font-weight: 600; }
+  .bin { font-family: 'DM Mono', ui-monospace, monospace; font-weight: 700; font-size: 22px; padding: 6px 14px; border-radius: 8px; background: var(--ink); color: white; }
+  .why { font-size: 11.5px; color: var(--muted); max-width: 190px; }
+  .btn { font: inherit; font-weight: 600; font-size: 14px; padding: 11px 16px; border-radius: 8px; border: 1.5px solid var(--rule); background: white; color: var(--ink); cursor: pointer; }
+  .btn.go { background: var(--teal); border-color: var(--teal); color: white; }
+  .btn.bad { color: var(--bad); border-color: #D9B3AA; }
+  .btn.small { font-size: 12.5px; padding: 8px 11px; }
+  .btn[disabled] { opacity: .5; cursor: default; }
+  .ml { width: 80px; font: inherit; font-size: 16px; text-align: center; padding: 8px; border: 1.5px solid var(--rule); border-radius: 8px; }
+  .acts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .sub { flex-basis: 100%; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; border-top: 1px dashed var(--rule); padding-top: 10px; }
+  .sub .cap { flex-basis: 100%; font-size: 12.5px; color: var(--warn-text); }
+  .chip { font: inherit; font-size: 13px; padding: 9px 12px; border-radius: 18px; border: 1.5px solid var(--rule); background: white; cursor: pointer; color: var(--ink); }
+  .chip.on { background: var(--bad); border-color: var(--bad); color: white; }
+  .rack { display: grid; gap: 8px; margin-bottom: 12px; }
+  .cell { background: white; border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 6px; text-align: center; cursor: pointer; min-height: 70px; }
+  .cell b { display: block; font-family: 'DM Mono', ui-monospace, monospace; font-size: 18px; }
+  .cell span { font-size: 12px; color: var(--muted); }
+  .cell.sel { border-color: var(--teal); background: var(--teal-light); }
+  .cell.full span { color: var(--bad); font-weight: 600; }
+  .cell.empty { opacity: .65; }
+  .cell.pick:hover { border-color: var(--teal); }
+  .bar { height: 5px; border-radius: 3px; background: #EEE8E0; margin: 6px 6px 0; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--teal); }
+  .section { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: 14px 2px 8px; display: flex; justify-content: space-between; align-items: center; }
+  .empty-state { color: var(--muted); font-style: italic; padding: 24px; text-align: center; background: white; border: 1px dashed var(--rule); border-radius: 10px; }
+  .picklist { max-height: 260px; overflow: auto; border: 1px solid var(--rule); border-radius: 8px; background: white; flex-basis: 100%; }
+  .picklist div { padding: 10px 12px; border-bottom: 1px solid #F0EAE2; cursor: pointer; display: flex; gap: 10px; align-items: center; }
+  .picklist div:hover, .picklist div.on { background: var(--teal-light); }
+  .picklist .sw { width: 22px; height: 22px; }
+  .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: white; padding: 10px 16px; border-radius: 6px; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 99; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="app"><div class="empty-state">Loading…</div></div>
+<div class="toast" id="toast"></div>
+<script>
+/* ── Mixed-dye bin codes — KEEP BYTE-IDENTICAL WITH dye-stock.html ── */
+let DYE_BIN_ROWS = 4, DYE_BIN_COLS = 4;
+function applyRackSettings() {
+  if (!window.SSSettings) return;
+  DYE_BIN_ROWS = Math.max(1, Math.min(12, Math.round(SSSettings.num('Dye_Rack_Rows', 4))));
+  DYE_BIN_COLS = Math.max(1, Math.min(99, Math.round(SSSettings.num('Dye_Rack_Columns', 4))));
+}
+const BIN_LETTERS = 'ABCDEFGHIJKL';
+function dyeBinCode(index0) {
+  const row = Math.floor(index0 / DYE_BIN_COLS);
+  const col = index0 % DYE_BIN_COLS;
+  return 'S-' + BIN_LETTERS[row] + (col + 1);
+}
+function normBin(raw) {
+  const s = String(raw || '').trim().toUpperCase().replace(/[\s\-_.]/g, '');
+  if (!s) return '';
+  if (/^M[A-L]\d{1,2}$/.test(s)) return '';   // retired M- shelf code: jar not re-shelved yet
+  let m = /^S?([A-L])(\d{1,2})$/.exec(s);
+  if (m) return 'S-' + m[1] + Number(m[2]);
+  m = /^(\d{1,3})$/.exec(s);
+  if (m) {
+    const n = Number(m[1]);
+    if (n >= 1 && n <= DYE_BIN_ROWS * DYE_BIN_COLS) return dyeBinCode(n - 1);
+  }
+  return String(raw).trim();   // off-grid / unrecognised — left alone, never invented
+}
+function binOrder(code) {
+  const m = /^S-([A-L])(\d{1,2})$/.exec(String(code || ''));
+  if (!m) return 9000;
+  return BIN_LETTERS.indexOf(m[1]) * DYE_BIN_COLS + (Number(m[2]) - 1);
+}
+function isGridBin(code) {
+  const m = /^S-([A-L])(\d{1,2})$/.exec(String(code || ''));
+  return !!m && BIN_LETTERS.indexOf(m[1]) < DYE_BIN_ROWS && Number(m[2]) >= 1 && Number(m[2]) <= DYE_BIN_COLS;
+}
+/* ── end shared block ── */
+
+const ACCENT_FOLD_MAP = { 'æ':'ae','Æ':'ae','œ':'oe','Œ':'oe','ø':'o','Ø':'o',
+  'ß':'ss','đ':'d','Đ':'d','ð':'d','Ð':'d','ł':'l','Ł':'l','þ':'th','Þ':'th' };
+function foldAccents(s) {
+  return String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[æÆœŒøØßđĐðÐłŁþÞ]/g, c => ACCENT_FOLD_MAP[c] || c);
+}
+function key(s) { return foldAccents(s).toLowerCase().replace(/[^a-z0-9]/g, ''); }
+function esc(s) {
+  return (s == null ? '' : String(s)).replace(/[&<>"']/g,
+    c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function refId(v) { return typeof v === 'number' ? (v || null) : Array.isArray(v) ? v[1] : null; }
+function toast(m) { const t = document.getElementById('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2600); }
+function daysSince(sec) { return sec ? Math.floor((Date.now() / 1000 - sec) / 86400) : null; }
+function nowSec() { return Math.floor(Date.now() / 1000); }
+
+const DYE_COLORS = { red:'#C8294A',rhodamine:'#D83060',pink:'#E84080',fuchsia:'#D83060',blue:'#2060C8',aqua:'#20A0C8',
+  teal:'#20A890',turquoise:'#20B2A0',green:'#40A840',yellow:'#E8D020',orange:'#E87020',purple:'#8040C8',black:'#2A2A2A',
+  brown:'#8B5A2B',gold:'#C8A020',navy:'#203080',grey:'#888780',gray:'#888780',violet:'#6030C0',magenta:'#C030A0' };
+function swatch(d) {
+  if (d && d.hex) return d.hex;
+  const l = String((d && d.name) || '').toLowerCase();
+  for (const [k, v] of Object.entries(DYE_COLORS)) if (l.includes(k)) return v;
+  return '#B8AEA4';
+}
+
+let S = { tab: 'put', dyes: {}, dyeList: [], jars: [], coUsed: {}, cap: 10, softCap: 6, sel: null, open: null,
+          sub: null, q: '', foundQ: '', found: { dyeId: null, ml: '', bin: '' }, log: [], busy: false, hasChecked: false, hasDiscards: false };
+
+async function load() {
+  if (window.SSSettings) { await SSSettings.load(); applyRackSettings();
+    S.cap = SSSettings.num('Dye_Bin_Jar_Capacity', 10); S.softCap = SSSettings.num('Dye_Bin_Unrelated_Cap', 6); }
+  const [dyes, stock, rdc] = await Promise.all(['Dyes', 'Dye_Stock', 'Recipe_Dye_Components'].map(t => grist.docApi.fetchTable(t)));
+  S.hasDiscards = await grist.docApi.fetchTable('Dye_Discards').then(() => true, () => false);
+  S.dyes = {}; S.dyeList = [];
+  (dyes.id || []).forEach((id, i) => {
+    const name = String((dyes.Dye_Name || [])[i] || '').trim(); if (!name) return;
+    const d = { id, name, brand: String((dyes.Brand || [])[i] || ''), serial: String((dyes.Serial || [])[i] || ''),
+      hex: String((dyes.Swatch_Hex || [])[i] || ''), shelf: Number((dyes.Shelf_Life_days_ || [])[i]) || 0,
+      status: String((dyes.Status || [])[i] || ''), type: String((dyes.Dye_Type || [])[i] || '') };
+    S.dyes[id] = d; S.dyeList.push(d);
+  });
+  S.dyeList.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  S.hasChecked = Array.isArray(stock.Last_Checked);
+  S.jars = (stock.id || []).map((id, i) => ({
+    id, dyeId: refId(stock.Dye[i]), ml: stock.Quantity_mL[i], mixed: stock.Mixed_Date[i] || 0,
+    rawBin: stock.Bin_Location[i] || '', bin: normBin(stock.Bin_Location[i]),
+    checked: S.hasChecked ? (stock.Last_Checked[i] || 0) : 0,
+  }));
+  const byRecipe = {};
+  (rdc.id || []).forEach((id, i) => {
+    const r = refId(rdc.Recipe[i]), d = refId(rdc.Dye_Name[i]); if (!r || !d) return;
+    (byRecipe[r] = byRecipe[r] || new Set()).add(d);
+  });
+  S.coUsed = {};
+  Object.values(byRecipe).forEach(set => set.forEach(a => set.forEach(b => { if (a !== b) (S.coUsed[a] = S.coUsed[a] || new Set()).add(b); })));
+}
+
+/* Where a jar should go — same order of preference as Dye Stock /
+   Batch Assignment (suggestBinForDye). `ignoreId` leaves the jar itself out
+   of the counts, so a jar is never "too big" for a bin it's already in. */
+function binGroups(ignoreId) {
+  const g = {};
+  S.jars.forEach(j => { if (j.id === ignoreId || !isGridBin(j.bin)) return; (g[j.bin] = g[j.bin] || []).push(j); });
+  return g;
+}
+function nextFreeBin(g) {
+  for (let i = 0; i < DYE_BIN_ROWS * DYE_BIN_COLS; i++) { const c = dyeBinCode(i); if (!g[c] || !g[c].length) return c; }
+  return '';
+}
+function oneOff(dyeId) { const c = S.coUsed[dyeId]; return !c || !c.size; }
+function suggestBin(dyeId, ignoreId) {
+  const g = binGroups(ignoreId), cap = S.cap;
+  for (const [bin, es] of Object.entries(g)) if (es.some(e => e.dyeId === dyeId) && es.length < cap) return { bin, why: 'with the same dye' };
+  if (oneOff(dyeId)) {
+    let best = null;
+    for (const [bin, es] of Object.entries(g)) if (es.every(e => oneOff(e.dyeId)) && es.length < cap && (!best || binOrder(bin) > binOrder(best))) best = bin;
+    if (best) return { bin: best, why: 'one-off dye — catch-all bin' };
+    const n = nextFreeBin(g); return n ? { bin: n, why: 'one-off — new catch-all bin' } : { bin: '', why: 'shelf is full' };
+  }
+  const co = S.coUsed[dyeId] || new Set();
+  let bestBin = null, bestN = [];
+  for (const [bin, es] of Object.entries(g)) {
+    if (es.length >= cap) continue;
+    const nb = [...new Set(es.filter(e => co.has(e.dyeId)).map(e => e.dyeId))];
+    if (nb.length > bestN.length) { bestN = nb; bestBin = bin; }
+  }
+  if (bestBin) return { bin: bestBin, why: 'near ' + bestN.slice(0, 2).map(id => (S.dyes[id] || {}).name).filter(Boolean).join(', ') + ' — used together' };
+  for (const [bin, es] of Object.entries(g)) if (es.length < S.softCap) return { bin, why: 'next open bin' };
+  const n = nextFreeBin(g); return n ? { bin: n, why: 'new bin' } : { bin: '', why: 'shelf is full' };
+}
+
+/* ── writes, each with its undo ── */
+async function act(acts, text, inverse) {
+  if (S.busy) return false;
+  S.busy = true;
+  try {
+    const res = await grist.docApi.applyUserActions(acts);
+    const inv = typeof inverse === 'function' ? inverse(res && res.retValues) : inverse;
+    S.log.unshift({ text, inverse: inv });
+    toast(text);
+    await load();
+  } catch (e) { console.error(e); toast('Not saved: ' + (e.message || e)); S.busy = false; render(); return false; }
+  S.busy = false; render(); return true;
+}
+async function undo(i) {
+  const l = S.log[i]; if (!l || S.busy) return;
+  S.busy = true;
+  try { await grist.docApi.applyUserActions(l.inverse); S.log.splice(i, 1); toast('Undone'); await load(); }
+  catch (e) { toast('Undo failed: ' + (e.message || e)); }
+  S.busy = false; render();
+}
+function jarName(j) { const d = S.dyes[j.dyeId]; return d ? d.name : 'Unknown dye'; }
+
+async function putIn(jarId, bin) {
+  const j = S.jars.find(x => x.id === jarId); if (!j || !bin) return;
+  const f = { Bin_Location: bin }, before = { Bin_Location: j.rawBin };
+  const mlEl = document.getElementById('ml-' + jarId);
+  if (mlEl && mlEl.value !== '' && Number(mlEl.value) !== Number(j.ml)) { f.Quantity_mL = Number(mlEl.value); before.Quantity_mL = j.ml; }
+  if (S.hasChecked) { f.Last_Checked = nowSec(); before.Last_Checked = j.checked || null; }
+  S.sub = null;
+  await act([['UpdateRecord', 'Dye_Stock', jarId, f]], `${jarName(j)} → ${bin}`, [['UpdateRecord', 'Dye_Stock', jarId, before]]);
+}
+async function looksRight(jarId) {
+  const j = S.jars.find(x => x.id === jarId); if (!j || !S.hasChecked) return;
+  await act([['UpdateRecord', 'Dye_Stock', jarId, { Last_Checked: nowSec() }]], `${jarName(j)} checked ✓`,
+    [['UpdateRecord', 'Dye_Stock', jarId, { Last_Checked: j.checked || null }]]);
+}
+async function binAllRight(bin) {
+  const js = S.jars.filter(j => j.bin === bin); if (!js.length || !S.hasChecked) return;
+  await act([['BulkUpdateRecord', 'Dye_Stock', js.map(j => j.id), { Last_Checked: js.map(() => nowSec()) }]], `${bin}: all ${js.length} checked ✓`,
+    [['BulkUpdateRecord', 'Dye_Stock', js.map(j => j.id), { Last_Checked: js.map(j => j.checked || null) }]]);
+}
+async function saveMl(jarId) {
+  const j = S.jars.find(x => x.id === jarId); const v = Number((document.getElementById('nml-' + jarId) || {}).value);
+  if (!j || !(v >= 0)) { toast('Enter the mL'); return; }
+  const f = { Quantity_mL: v }, before = { Quantity_mL: j.ml };
+  if (S.hasChecked) { f.Last_Checked = nowSec(); before.Last_Checked = j.checked || null; }
+  S.sub = null;
+  await act([['UpdateRecord', 'Dye_Stock', jarId, f]], `${jarName(j)}: ${j.ml || 0} → ${v} mL`, [['UpdateRecord', 'Dye_Stock', jarId, before]]);
+}
+async function discard(jarId) {
+  const j = S.jars.find(x => x.id === jarId); if (!j) return;
+  const reason = S.sub && S.sub.reason; if (!reason) { toast('Pick a reason'); return; }
+  const note = (document.getElementById('dnote-' + jarId) || {}).value || '';
+  const jarFields = { Dye: j.dyeId, Quantity_mL: j.ml, Mixed_Date: j.mixed || null, Bin_Location: j.rawBin };
+  if (S.hasChecked) jarFields.Last_Checked = j.checked || null;
+  const acts = [['RemoveRecord', 'Dye_Stock', jarId]];
+  if (S.hasDiscards) acts.unshift(['AddRecord', 'Dye_Discards', null, { Dye: j.dyeId, Quantity_mL: j.ml, Mixed_Date: j.mixed || null,
+    Bin: j.bin || j.rawBin, Reason: reason, Note: note, Age_Days: daysSince(j.mixed), Discarded_At: nowSec(), Worker: S.who || '' }]);
+  S.sub = null;
+  await act(acts, `${jarName(j)} discarded (${reason.toLowerCase()})`, (ret) => {
+    const inv = [['AddRecord', 'Dye_Stock', null, jarFields]];
+    if (S.hasDiscards && ret && ret[0]) inv.push(['RemoveRecord', 'Dye_Discards', ret[0]]);
+    return inv;
+  });
+}
+async function addFound() {
+  const f = S.found, ml = Number((document.getElementById('fml') || {}).value);
+  if (!f.dyeId) { toast('Pick the dye'); return; }
+  if (!(ml > 0)) { toast('Enter the mL'); return; }
+  if (!f.bin) { toast('Pick the bin'); return; }
+  const fields = { Dye: f.dyeId, Quantity_mL: ml, Bin_Location: f.bin };
+  const mixed = (document.getElementById('fmixed') || {}).value;
+  if (mixed) fields.Mixed_Date = Math.floor(Date.parse(mixed + 'T00:00:00Z') / 1000);
+  if (S.hasChecked) fields.Last_Checked = nowSec();
+  const name = (S.dyes[f.dyeId] || {}).name;
+  const ok = await act([['AddRecord', 'Dye_Stock', null, fields]], `${name} ${ml} mL added to ${f.bin}`, ret => [['RemoveRecord', 'Dye_Stock', ret[0]]]);
+  if (ok) { S.found = { dyeId: null, ml: '', bin: '' }; S.foundQ = ''; render(); }
+}
+
+/* ── rendering ── */
+function rackHtml(onPick, selBin, ignoreId) {
+  const g = binGroups(ignoreId);
+  let cells = '';
+  for (let i = 0; i < DYE_BIN_ROWS * DYE_BIN_COLS; i++) {
+    const c = dyeBinCode(i), n = (g[c] || []).length, full = n >= S.cap;
+    cells += `<div class="cell ${onPick ? 'pick' : ''} ${c === selBin ? 'sel' : ''} ${full ? 'full' : ''} ${n ? '' : 'empty'}"
+      onclick="${onPick ? onPick.replace('%', c) : ''}"><b>${c.slice(2)}</b><span>${n}/${S.cap}${full ? ' full' : ''}</span>
+      <div class="bar"><i style="width:${Math.min(100, n / S.cap * 100)}%"></i></div></div>`;
+  }
+  return `<div class="rack" style="grid-template-columns:repeat(${DYE_BIN_COLS},1fr)">${cells}</div>`;
+}
+function jarLine(j) {
+  const d = S.dyes[j.dyeId] || {}, age = daysSince(j.mixed);
+  const old = d.shelf && age != null && age > d.shelf;
+  return `<span class="sw" style="background:${esc(swatch(d))}"></span>
+    <div class="who"><b>${esc(d.name || 'Unknown dye')}</b>
+      <div class="d">${esc([d.brand, d.serial].filter(Boolean).join(' · '))}${d.brand || d.serial ? ' · ' : ''}<b>${j.ml === '' || j.ml == null ? '? ' : esc(j.ml) + ' '}mL</b>
+      ${age != null ? ` · mixed <span class="${old ? 'age-bad' : ''}">${age} day${age === 1 ? '' : 's'} ago${old ? ` (past its ${d.shelf}-day shelf life)` : ''}</span>` : ''}
+      ${j.checked ? ` · checked ${daysSince(j.checked) === 0 ? 'today' : daysSince(j.checked) + 'd ago'}` : ''}</div></div>`;
+}
+function logHtml() {
+  return S.log.slice(0, 6).map((l, i) => `<div class="done-line"><span>✓ ${esc(l.text)}</span><span class="undo" onclick="undo(${i})">↺ undo</span></div>`).join('');
+}
+
+function putTab() {
+  const todo = S.jars.filter(j => !isGridBin(j.bin)).sort((a, b) => (b.mixed || 0) - (a.mixed || 0));
+  if (!todo.length) return `<div class="empty-state">Nothing waiting — every jar is on the shelf.</div>`;
+  return todo.map(j => {
+    const sug = suggestBin(j.dyeId, j.id);
+    const other = S.sub && S.sub.type === 'bin' && S.sub.id === j.id;
+    return `<div class="card">${jarLine(j)}
+      <div class="acts">
+        <label style="font-size:12px;color:var(--muted)">mL <input class="ml" id="ml-${j.id}" type="number" min="0" value="${esc(j.ml ?? '')}"></label>
+        ${sug.bin ? `<span class="bin">${esc(sug.bin)}</span><span class="why">${esc(sug.why)}</span>
+          <button class="btn go" ${S.busy ? 'disabled' : ''} onclick="putIn(${j.id}, '${sug.bin}')">Put in ${esc(sug.bin)} ✓</button>`
+          : `<span class="why">${esc(sug.why)}</span>`}
+        <button class="btn small" onclick="toggleSub('bin', ${j.id})">${other ? 'close' : 'other bin'}</button>
+      </div>
+      ${j.rawBin && !isGridBin(j.bin) ? `<div class="sub"><span class="cap">Labelled "${esc(j.rawBin)}", which isn't a bin on the rack.</span></div>` : ''}
+      ${other ? `<div class="sub"><span class="cap">Tap the bin it's going in.</span>${rackHtml(`pickJarBin(${j.id}, '%')`, '', j.id)}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function shelfTab() {
+  const q = key(S.q);
+  let body = '';
+  if (q) {
+    const hits = S.jars.filter(j => isGridBin(j.bin) && key(jarName(j) + ' ' + ((S.dyes[j.dyeId] || {}).serial || '')).includes(q))
+      .sort((a, b) => binOrder(a.bin) - binOrder(b.bin));
+    body = hits.length ? hits.map(j => jarCard(j, true)).join('') : `<div class="empty-state">No jar of that on the shelf.</div>`;
+  } else {
+    body = rackHtml("selBin('%')", S.sel);
+    if (S.sel) {
+      const js = S.jars.filter(j => j.bin === S.sel).sort((a, b) => jarName(a).localeCompare(jarName(b)));
+      body += `<div class="section"><span>${esc(S.sel)} — ${js.length} jar${js.length === 1 ? '' : 's'}</span>
+        ${js.length && S.hasChecked ? `<button class="btn small" onclick="binAllRight('${S.sel}')">✓ whole bin looks right</button>` : ''}</div>`
+        + (js.length ? js.map(j => jarCard(j, false)).join('') : `<div class="empty-state">Empty bin.</div>`);
+    } else body += `<div class="hint">Tap a bin to check its jars.</div>`;
+  }
+  return `<input class="search" id="q" placeholder="Find a dye on the shelf…" value="${esc(S.q)}" oninput="S.q=this.value; render(true)" autocomplete="off">${body}`;
+}
+function jarCard(j, showBin) {
+  const sub = S.sub && S.sub.id === j.id ? S.sub : null;
+  let subHtml = '';
+  if (sub && sub.type === 'ml') subHtml = `<div class="sub"><span class="cap">How much is in the jar now?</span>
+      <input class="ml" id="nml-${j.id}" type="number" min="0" value="${esc(j.ml ?? '')}"> mL
+      <button class="btn go" onclick="saveMl(${j.id})">Save</button></div>`;
+  if (sub && sub.type === 'bin') subHtml = `<div class="sub"><span class="cap">Which bin is it actually in?</span>${rackHtml(`pickJarBin(${j.id}, '%')`, j.bin, j.id)}</div>`;
+  if (sub && sub.type === 'discard') subHtml = `<div class="sub"><span class="cap">Why is it being thrown out?</span>
+      ${['Dried up', 'Contaminated', 'Used up', 'Wrong label', 'Other'].map(r => `<button class="chip ${sub.reason === r ? 'on' : ''}" onclick="S.sub.reason='${r}'; render()">${r}</button>`).join('')}
+      <input class="search" style="margin:0;flex:1 1 200px" id="dnote-${j.id}" placeholder="note (optional)">
+      <button class="btn bad" ${sub.reason ? '' : 'disabled'} onclick="discard(${j.id})">Discard jar</button></div>`;
+  return `<div class="card">${jarLine(j)}
+    <div class="acts">
+      ${showBin ? `<span class="bin">${esc(j.bin)}</span>` : ''}
+      ${S.hasChecked ? `<button class="btn small go" onclick="looksRight(${j.id})">✓ right</button>` : ''}
+      <button class="btn small" onclick="toggleSub('ml', ${j.id})">mL</button>
+      <button class="btn small" onclick="toggleSub('bin', ${j.id})">moved</button>
+      <button class="btn small bad" onclick="toggleSub('discard', ${j.id})">discard</button>
+    </div>${subHtml}</div>`;
+}
+
+function foundTab() {
+  const f = S.found, q = key(S.foundQ);
+  const d = f.dyeId ? S.dyes[f.dyeId] : null;
+  let pick = '';
+  if (!d) {
+    const list = (q ? S.dyeList.filter(x => key(x.name + ' ' + x.serial + ' ' + x.brand).includes(q)) : S.dyeList).slice(0, 60);
+    pick = `<input class="search" id="fq" placeholder="Which dye is it? Type the name…" value="${esc(S.foundQ)}" oninput="S.foundQ=this.value; render(true)" autocomplete="off">
+      <div class="picklist">${list.map(x => `<div onclick="pickDye(${x.id})"><span class="sw" style="background:${esc(swatch(x))}"></span>
+        <span><b>${esc(x.name)}</b> <span style="color:var(--muted);font-size:12px">${esc([x.brand, x.serial].filter(Boolean).join(' · '))}</span></span></div>`).join('')
+        || '<div>No dye by that name.</div>'}</div>`;
+    return `<div class="hint">A jar that's on the shelf but not showing here. Pick the dye, then the amount and the bin.</div>${pick}`;
+  }
+  const sug = suggestBin(d.id);
+  if (!f.bin) f.bin = sug.bin;
+  return `<div class="card"><span class="sw" style="background:${esc(swatch(d))}"></span>
+      <div class="who"><b>${esc(d.name)}</b><div class="d">${esc([d.brand, d.serial].filter(Boolean).join(' · '))}</div></div>
+      <button class="btn small" onclick="S.found={dyeId:null,ml:'',bin:''}; render()">change dye</button>
+      <div class="sub">
+        <label>mL <input class="ml" id="fml" type="number" min="0" value="${esc(f.ml)}" oninput="S.found.ml=this.value"></label>
+        <label style="font-size:12.5px">mixed on (if the jar says) <input type="date" id="fmixed" class="ml" style="width:auto"></label>
+      </div>
+      <div class="sub"><span class="cap">Which bin is it in? ${sug.bin ? `(It would normally go in ${esc(sug.bin)} — ${esc(sug.why)}.)` : ''}</span>
+        ${rackHtml("pickFoundBin('%')", f.bin)}</div>
+      <div class="sub"><button class="btn go" ${S.busy ? 'disabled' : ''} onclick="addFound()">Add ${esc(d.name)} to ${esc(f.bin || '…')}</button></div>
+    </div>`;
+}
+
+function render(keepFocus) {
+  const nPut = S.jars.filter(j => !isGridBin(j.bin)).length;
+  const onShelf = S.jars.filter(j => isGridBin(j.bin)).length;
+  const tab = (t, label, n) => `<button class="tab ${S.tab === t ? 'on' : ''}" onclick="setTab('${t}')">${label}${n != null ? `<span class="n">${n}</span>` : ''}</button>`;
+  const HINT = {
+    put: 'Jars mixed and waiting to go on the shelf. Check the mL on the jar, then put it in the bin shown.',
+    shelf: 'Tap a bin and check each jar: right, change the amount, moved, or discard if it has dried up.',
+    found: '',
+  };
+  const active = document.activeElement && document.activeElement.id;
+  document.getElementById('app').innerHTML = `
+    <div class="title">Dye Shelf</div>
+    <div class="tabs">${tab('put', '1 · To put away', nPut)}${tab('shelf', '2 · On the shelf', onShelf)}${tab('found', '+ Found a jar')}</div>
+    ${HINT[S.tab] ? `<div class="hint">${HINT[S.tab]}</div>` : ''}
+    ${logHtml()}
+    ${S.tab === 'put' ? putTab() : S.tab === 'shelf' ? shelfTab() : foundTab()}`;
+  if (keepFocus && active) { const el = document.getElementById(active); if (el) { el.focus(); const v = el.value || ''; try { el.setSelectionRange(v.length, v.length); } catch (e) {} } }
+}
+function setTab(t) { S.tab = t; S.sub = null; render(); }
+function selBin(b) { S.sel = S.sel === b ? null : b; S.sub = null; render(); }
+function toggleSub(type, id) { S.sub = S.sub && S.sub.type === type && S.sub.id === id ? null : { type, id }; render(); }
+function pickDye(id) { S.found = { dyeId: id, ml: '', bin: '' }; render(); }
+function pickFoundBin(b) { S.found.ml = (document.getElementById('fml') || {}).value || S.found.ml; S.found.bin = b; render(); }
+function pickJarBin(id, bin) { putIn(id, bin); }
+
+grist.ready({ requiredAccess: 'full' });
+(async () => {
+  try { await load(); render(); }
+  catch (e) { console.error(e); document.getElementById('app').innerHTML = `<div class="empty-state">Couldn't load the dye shelf: ${esc(e.message || e)}</div>`; }
+})();
+</script>
+</body>
+</html>
