@@ -1637,6 +1637,7 @@ function putBackHtml() {
         <div class="pb-sub">${fib || 'none on the shelf'}</div>
       </div>
       <div class="pb-bins">${binHtml}</div>
+      ${pbVendorBtns(g)}
       <button class="pb-add" onclick="pbToggle(${idx})">${isOpen ? 'close' : '+ add to count'}</button>
       ${isOpen ? pbFormHtml(g) : ''}
     </div>`;
@@ -1650,6 +1651,30 @@ function putBackHtml() {
     ${rows || '<div class="empty-state">No colourway matches.</div>'}`;
 }
 
+/* One "vendor store" button per SKU in the group (FF, E, a customer's own
+   recipe…). Opens the same Check & set box as Jobs: shows what the vendor
+   store has against what Grist lists, and sets the store with one tap. */
+function pbSkus(g) {
+  const seen = {};
+  g.lots.forEach(l => {
+    const sku = l.recipe.sku; if (!sku) return;
+    const x = seen[sku] = seen[sku] || { sku, recipeId: l.recipe.id, fiber: l.fiber || '', listed: 0 };
+    x.listed += l.vendor;
+  });
+  return Object.values(seen);
+}
+function pbVendorBtns(g) {
+  const skus = pbSkus(g), gi = (PB.groups || []).indexOf(g);
+  return skus.map((x, si) => `<button class="pb-add" title="Check what the vendor store shows for ${esc(x.sku)} and set it"
+    onclick="pbVendor(${gi}, ${si})">🛒 ${skus.length > 1 ? esc(x.fiber || x.sku) + ' ' : ''}store</button>`).join('');
+}
+function pbVendor(gi, si) {
+  const g = (PB.groups || [])[gi]; if (!g) return;
+  const x = pbSkus(g)[si]; if (!x) return;
+  StockOps.openVendorStock(x.sku, { target: x.listed, targetLabel: 'listed in Grist',
+    title: `${g.name}${x.fiber ? ' ' + x.fiber : ''}`, onGrist: () => loadPutBack(true).then(render) });
+}
+
 function pbToggle(idx) {
   const g = (PB.groups || [])[idx]; if (!g) return;
   PB.open = PB.open === g.key ? null : g.key; S.pbFocus = false; render();
@@ -1659,10 +1684,11 @@ function pbFormHtml(g) {
   const binOf = l => l.binCode ? ` · ${esc(l.binCode)}` : '';
   const defLot = (g.bins[0] && g.lots.find(l => l.binId === g.bins[0].id && l.onHand + l.hank > 0)) || g.lots[0];
   return `<div class="pb-form">
-    <div class="pb-form-cap">Only for spools Grist doesn't already count (a spare, or one written off). Adds them as back stock — not listed on a store.</div>
+    <div class="pb-form-cap">Only for spools Grist doesn't already count (a spare, or one written off). Adds them as back stock; tick "list on the vendor store" to sell them too.</div>
     <label>Lot <select id="pbLot">${g.lots.map(l => `<option value="${l.id}" ${l === defLot ? 'selected' : ''}>${esc(l.lotNumber)} · ${esc(l.fiber || '')}${binOf(l)} · ${l.onHand} wound, ${l.hank} hank</option>`).join('')}</select></label>
     <label>How many <input id="pbQty" type="number" min="1" value="1"></label>
     <label>Form <select id="pbForm"><option value="wound">wound</option><option value="hank">hank</option></select></label>
+    <label style="flex-direction:row;align-items:center;gap:5px"><input type="checkbox" id="pbList" style="width:auto"> also list on the vendor store</label>
     <button class="glove sort" ${PB.busy ? 'disabled' : ''} onclick="pbSave()">Add to count</button>
   </div>`;
 }
@@ -1672,6 +1698,7 @@ async function pbSave() {
   const lotId = Number(document.getElementById('pbLot').value);
   const qty = Math.round(Number(document.getElementById('pbQty').value) || 0);
   const form = document.getElementById('pbForm').value;
+  const list = document.getElementById('pbList') && document.getElementById('pbList').checked;
   if (!lotId || qty <= 0) { showToast('Enter how many'); return; }
   const m = PB.model, L = m.cols.L;
   PB.busy = true;
@@ -1686,6 +1713,7 @@ async function pbSave() {
       before[L.onHand] = cur(L.onHand); after[L.onHand] = before[L.onHand] + qty;
       if (L.made) { before[L.made] = cur(L.made); after[L.made] = before[L.made] + qty; }
     }
+    if (list && L.vendor) { before[L.vendor] = cur(L.vendor); after[L.vendor] = before[L.vendor] + qty; }
     const lot = m.lots.find(l => l.id === lotId);
     if (L.bin && lot && !lot.binId) {
       const g = (PB.groups || []).find(x => x.lots.includes(lot));
@@ -1695,8 +1723,15 @@ async function pbSave() {
     await grist.docApi.applyUserActions([['UpdateRecord', 'Production_Lots', lotId, after]]);
     PB.log.unshift({ lotId, before, text: `${qty} ${form} ${lot ? lot.recipe.name + ' (' + lot.lotNumber + ')' : ''} added back` });
     PB.open = null;
-    showToast(`Added ${qty} ${form} back`);
+    showToast(`Added ${qty} ${form} back${list ? ' — now set the vendor store' : ''}`);
     await loadPutBack(true);
+    if (list && lot && lot.recipe.sku) {
+      // Grist now lists them; open Check & set so the store gets the same number.
+      const g = pbGroups().find(x => x.lots.some(l => l.id === lotId));
+      const sk = g && pbSkus(g).find(y => y.sku === lot.recipe.sku);
+      StockOps.openVendorStock(lot.recipe.sku, { target: sk ? sk.listed : null, targetLabel: 'listed in Grist',
+        title: `${lot.recipe.name}${lot.fiber ? ' ' + lot.fiber : ''}`, onGrist: () => loadPutBack(true).then(render) });
+    }
   } catch (e) {
     console.error(e); showToast('Not saved: ' + (e.message || e));
   }
