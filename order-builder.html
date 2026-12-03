@@ -2144,18 +2144,18 @@ async function releaseReservation(lineId, skipConfirm, want) {
     Object.entries(bySource).map(([s, q]) =>
       `  ${q} back to ${lotName(id)} · ${SOURCE_META[s].label}`)).join('\n');
   if (!skipConfirm && !confirm(
-    `Release ${total} spool(s) of ${line.recipeName || line.sku}?\n\n${where}\n\n` +
+    `Unreserve ${total} spool(s) of ${line.recipeName || line.sku} and put them back on the shelf?\n\n${where}\n\n` +
     `Only spools this screen reserved are handed back — anything wound in production stays put.`)) return;
 
   S.stockBusy = true; render();
   try {
     await grist.docApi.applyUserActions(acts);
     await loadAll();
-    toast(`Released ${total} back to stock`);
+    toast(`${total} unreserved — back on the shelf`);
     return true;
   } catch (e) {
     console.error('Could not release the reservation:', e);
-    alert('Could not release those spools. Nothing was changed.');
+    alert('Could not unreserve those spools. Nothing was changed.');
     return false;
   } finally {
     S.stockBusy = false; render();
@@ -2392,7 +2392,7 @@ async function makeFreshInstead(lineId) {
     acts.push(['UpdateRecord', 'Work_Order_Lines', lineId, { [S.lineCols.makeFresh]: true }]);
     await grist.docApi.applyUserActions(acts);
     await loadAll();
-    toast(total ? `Released ${total} — ${name} will be dyed fresh` : `${name} will be dyed fresh`);
+    toast(total ? `${total} unreserved — ${name} will be dyed fresh` : `${name} will be dyed fresh`);
   } catch (e) {
     console.error('Could not switch to fresh:', e);
     alert('Could not change that line. Nothing was changed.');
@@ -2468,7 +2468,7 @@ async function removeLine(lineId, label) {
   if (line && (line.dyed > 0 || st.reserved > 0 || st.produced > 0)) {
     if (st.reserved > 0 && st.produced === 0) {
       if (!confirm(`${label} has ${st.reserved} spool(s) reserved from back stock.\n\n` +
-        `Release them to the shelf and remove the line?`)) return;
+        `Unreserve them (back to the shelf) and remove the line?`)) return;
       const ok = await releaseReservation(lineId, true);
       if (!ok) return;
       asked = true;   // that prompt covered the removal too
@@ -2500,19 +2500,19 @@ async function markReady(id) {
   if (!lines.length) { alert('This order has no lines yet.'); return; }
   if (!o.customerName) { alert('Set a customer first.'); return; }
   const spools = lines.reduce((n, l) => n + l.qty, 0);
-  if (!confirm(`Release ${o.number} for production?\n\n` +
+  if (!confirm(`Send ${o.number} to production?\n\n` +
       `${spools} spool(s) across ${lines.length} line(s) for ${o.customerName}.\n\n` +
       `Status becomes "${READY_STATUS}", which puts it on Thread Board and the work lists. ` +
       `It still does not exist in Shopify and no one is emailed.`)) return;
   await setOrderField(id, S.cols.status, READY_STATUS);
   await loadAll();
-  toast(o.number + ' released');
+  toast(o.number + ' sent to production');
 }
 
 async function backToBuilding(id) {
   await setOrderField(id, S.cols.status, BUILDING_STATUS);
   await loadAll();
-  toast('Back to building');
+  toast('Back to draft — off the work lists');
 }
 
 async function deleteOrder(id) {
@@ -2540,7 +2540,7 @@ async function deleteOrder(id) {
   }
   const reserved = withStock.reduce((n, x) => n + x.st.reserved, 0);
   if (!confirm(`Delete ${o.number} and its ${lines.length} line(s)?\n\n` +
-    (reserved ? `${reserved} spool(s) reserved from back stock will be released to the shelf first.\n\n` : '') +
+    (reserved ? `${reserved} spool(s) reserved from back stock will be unreserved (back to the shelf) first.\n\n` : '') +
     `This cannot be undone.`)) return;
   try {
     const acts = [];
@@ -2900,8 +2900,8 @@ function renderSide() {
     const badge = o.shopifyId
       ? '<span class="badge pushed">in Shopify</span>'
       : (o.status === BUILDING_STATUS
-          ? '<span class="badge building">building</span>'
-          : '<span class="badge active">released</span>');
+          ? '<span class="badge building">draft</span>'
+          : '<span class="badge active">in production</span>');
     return `<div class="order-item ${S.selected === o.id ? 'sel' : ''}" onclick="selectOrder(${o.id})">
       <div style="display:flex;align-items:baseline;gap:6px;flex-wrap:wrap">
         <span class="num">${esc(o.number)}</span> ${badge}${isDirty(o.id) ? ' <span class="badge unsaved" title="Changes not saved yet — open it and click Save or Discard">● unsaved</span>' : ''}
@@ -3140,10 +3140,11 @@ function stockLineHtml(l) {
     if (spare2 > 0) {
       actions.push(`<button class="btn small" ${busy}
         onclick="releaseReservation(${l.id}, false, ${spare2})"
-        title="Hand back only what this order no longer needs">release ${spare2} spare</button>`);
+        title="Put back on the shelf only the reserved spools this order no longer needs">unreserve ${spare2} extra</button>`);
     }
     actions.push(`<button class="btn secondary small" ${busy}
-      onclick="releaseReservation(${l.id})">release ${st.reserved}</button>`);
+      onclick="releaseReservation(${l.id})"
+      title="Undo the reservation: put these ${st.reserved} spools back on the shelf">unreserve ${st.reserved}</button>`);
   }
   if (!st.anySource && !st.reserved && anyAvail && st.short > 0 && S.stockNote) {
     actions.push(`<span class="st-why" title="${esc(S.stockNote)}">why can't I reserve?</span>`);
@@ -3312,11 +3313,11 @@ function renderMain() {
     : `<tr><td colspan="5" class="empty" style="padding:14px">No lines yet.</td></tr>`;
 
   box.innerHTML = `<div class="panel">
-    <h3>${esc(o.number)} ${building ? '<span class="badge building">building</span>'
-      : '<span class="badge active">released</span>'}</h3>
+    <h3>${esc(o.number)} ${building ? '<span class="badge building">draft</span>'
+      : '<span class="badge active">in production</span>'}</h3>
     <div class="sub">${building
-      ? 'Editable, invisible to production, and not in Shopify.'
-      : 'Released for production. Still not in Shopify.'}</div>
+      ? 'Draft — editable, not on the work lists, not in Shopify.'
+      : 'In production — on the work lists. Not in Shopify yet.'}</div>
 
     <div class="savebar" id="saveBar" style="${isDirty(o.id) ? '' : 'display:none'}">
       <span class="grow">Unsaved changes to this order${linesDirty(o.id) ? ' — including lines' : ''}</span>
@@ -3417,12 +3418,12 @@ function renderMain() {
       <button id="saveBtn" class="${isDirty(o.id) ? 'btn' : 'btn saved'}" onclick="saveOrder(${o.id})"
         ${isDirty(o.id) ? '' : 'disabled'}>${isDirty(o.id) ? 'Save changes' : 'Saved \u2713'}</button>
       ${building
-        ? `<button class="btn" onclick="markReady(${o.id})">Release for production</button>`
-        : `<button class="btn secondary" onclick="backToBuilding(${o.id})">Back to building</button>`}
+        ? `<button class="btn" onclick="markReady(${o.id})" title="Puts it on the work lists so it gets dyed, wound and packed. Doesn't send anything to Shopify.">Send to production</button>`
+        : `<button class="btn secondary" onclick="backToBuilding(${o.id})" title="Takes it off the work lists so you can keep editing">Back to draft</button>`}
       <button class="btn secondary" onclick="previewPush(${o.id})"
         ${building || pushed || S.pushBusy ? 'disabled' : ''}
         title="${pushed ? 'Already in Shopify' : building
-          ? 'Release it for production first' : 'Shows what would be sent before anything is created'}">
+          ? 'Send it to production first' : 'Shows what would be sent before anything is created'}">
         ${pushed ? 'In Shopify' : 'Push to Shopify…'}</button>
       ${lines.length ? `<button class="btn secondary" onclick="applyPricing(${o.id})"
         ${S.stockBusy ? 'disabled' : ''}
