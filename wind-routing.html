@@ -22,6 +22,25 @@
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 13px;
   }
   .header-title { font-size: 15px; font-weight: 700; }
+  .pb-letter { font-size: 12px; font-weight: 700; color: var(--teal); margin: 12px 2px 4px; letter-spacing: .08em; }
+  .pb-count { font-size: 11px; color: #8B7D72; margin: 6px 2px; }
+  .pb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; background: white; border: 1px solid var(--rule); border-radius: 6px; padding: 9px 11px; margin-bottom: 5px; }
+  .pb-row.open { border-color: var(--teal); }
+  .pb-main { flex: 1 1 180px; min-width: 0; }
+  .pb-name { font-size: 15px; font-weight: 700; }
+  .pb-sub { font-size: 11.5px; color: #8B7D72; margin-top: 2px; }
+  .pb-bins { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .pb-bin { font-family: 'DM Mono', ui-monospace, monospace; font-size: 20px; font-weight: 700; padding: 4px 12px; border-radius: 6px; background: var(--ink); color: white; }
+  .pb-bin.also { font-size: 13px; padding: 3px 8px; background: #8B7D72; }
+  .pb-bin.new { background: var(--teal); }
+  .pb-note { font-size: 11px; color: #8B7D72; }
+  .pb-add { font-size: 11px; border: 1px solid var(--rule); background: white; color: var(--ink); border-radius: 5px; padding: 5px 9px; cursor: pointer; }
+  .pb-form { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; border-top: 1px dashed var(--rule); padding-top: 8px; font-size: 12px; }
+  .pb-form-cap { flex-basis: 100%; color: #8B5A2A; }
+  .pb-form label { display: flex; flex-direction: column; gap: 3px; }
+  .pb-form select, .pb-form input { padding: 6px; border: 1px solid var(--rule); border-radius: 4px; font-size: 13px; background: white; color: var(--ink); }
+  .pb-form input { width: 70px; text-align: center; }
+
   .header-sub { font-size: 11px; color: #8B7D72; margin-bottom: 8px; }
   .section-title {
     font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
@@ -1248,12 +1267,13 @@ function binsHtml(withTitle) {
    ever wants the middle one, and reaching it should not mean scrolling past
    every windable line. The numbers say these are stages of one job, not three
    unrelated screens. */
-function setView(v) { S.view = v; render(); }
+function setView(v) { S.view = v; S.pbFocus = false; render(); if (v === 'putback') { loadPutBack().then(render); } }
 
 const VIEW_HINT = {
   wind: 'Pick a line, choose which lots to draw from, then wind and bag into that customer\u2019s bin.',
   labels: 'Print the labels, stick them on, then tick each colorway as it goes in the box.',
   all: 'Everything at once — winding queue on top of what\u2019s waiting on labels.',
+  putback: 'Extras from the bucket: search the colourway and it shows the bin it lives in. Only add to the count if the spools weren\u2019t already counted.',
 };
 
 function viewBar() {
@@ -1263,7 +1283,7 @@ function viewBar() {
     `<button class="viewbtn ${S.view === v ? 'on' : ''}" onclick="setView('${v}')">${label}${
       n != null ? ` <span class="n">${n}</span>` : ''}</button>`;
   return `<div class="viewbar">${btn('wind', '1 · Wind & bag', nWind)}${
-    btn('labels', '2 · Label & box', nBins)}${btn('all', 'Both')}</div>
+    btn('labels', '2 · Label & box', nBins)}${btn('all', 'Both')}${btn('putback', '↩ Put back')}</div>
     <div class="view-hint">${VIEW_HINT[S.view] || ''}</div>`;
 }
 
@@ -1453,6 +1473,12 @@ async function undoBox(i) {
 
 function render() {
   const c = document.getElementById('content');
+  if (S.view === 'putback') {
+    c.innerHTML = `<div class="header-title">Wind &amp; Box</div>${viewBar()}${putBackHtml()}`;
+    const box = document.getElementById('pbSearch');
+    if (box && S.pbFocus) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
+    return;
+  }
   if (!S.lines.length && !S.bins.length) {
     c.innerHTML = `<div class="header-title">Wind &amp; Box</div>
       <div class="empty-state">Nothing to wind.<br>Orders show up here once their thread is on the dry rack.</div>`;
@@ -1527,6 +1553,162 @@ function render() {
       ? `<div class="empty-state">Nothing ready to wind.<br>Lines appear once their thread is dry.</div>` : ''}
   `;
   if (S.selected != null) updateTally();
+}
+
+/* ── Put back ──────────────────────────────────────────────────────────
+   Extras from finished jobs go in one big bucket and get put back later.
+   This tab answers "where does this go?" for any colourway, live, so there is
+   no printout to go stale: search (or scroll — it's alphabetical) and it shows
+   the bin that colourway lives in — the same "one bin per colourway" rule the
+   kettle, Lot Desk and Wind & Box use (StockOps.suggestBin). A colourway with
+   nothing on the shelf gets a suggested bin instead.
+
+   Most extras were never taken off the count, so putting them back changes
+   nothing in Grist. "+ add to count" is only for spools Grist doesn't know
+   about (a spare wound one, a hank that was written off): it adds them to a
+   lot as back stock — wound adds to On hand and Made (so the lot still
+   balances), hank adds to Hank. Never listed on a store from here. */
+let PB = { model: null, open: null, busy: false, log: [], error: '' };
+
+async function loadPutBack(force) {
+  if (PB.model && !force) return;
+  try { PB.model = await StockOps.load(grist.docApi); PB.error = ''; }
+  catch (e) { console.error('Put back: load failed', e); PB.model = null; PB.error = e.message || String(e); }
+}
+
+function pbFold(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
+
+function pbGroups() {
+  const m = PB.model; if (!m) return [];
+  const byKey = {};
+  m.lots.forEach(l => {
+    if (!l.recipe || !l.recipe.id) return;
+    const name = String(l.recipe.name || '').trim(); if (!name || /^Recipe #/.test(name)) return;
+    const k = name.toLowerCase();
+    const g = byKey[k] = byKey[k] || { name, key: pbFold(name), lots: [], tally: {}, fib: {} };
+    g.lots.push(l);
+    const have = l.onHand + l.hank;
+    if (l.binId && have > 0) g.tally[l.binId] = (g.tally[l.binId] || 0) + have;
+    const f = l.fiber || '?';
+    const x = g.fib[f] = g.fib[f] || { wound: 0, hank: 0 };
+    x.wound += l.onHand; x.hank += l.hank;
+  });
+  return Object.values(byKey).map(g => {
+    g.lots.sort((a, b) => (b.date || 0) - (a.date || 0) || b.id - a.id);
+    g.bins = Object.entries(g.tally).sort((a, b) => b[1] - a[1])
+      .map(([id, q]) => ({ id: Number(id), code: m.binById[id] || '?', qty: q }));
+    // Nothing on the shelf: go back to the bin its newest lot used, if that
+    // bin still exists; only failing that, suggest one.
+    const last = !g.bins.length && g.lots.find(l => l.binId && m.binById[l.binId]);
+    if (last) g.usual = { id: last.binId, code: m.binById[last.binId] };
+    else if (!g.bins.length && g.lots[0]) {
+      const sug = StockOps.suggestBin(m, g.lots[0], 1);
+      g.suggest = sug && sug.binId ? { id: sug.binId, code: m.binById[sug.binId] || '?', why: sug.reason } : null;
+    }
+    return g;
+  }).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
+function putBackHtml() {
+  if (PB.error) return `<div class="empty-state">Couldn't load stock: ${esc(PB.error)}</div>`;
+  if (!PB.model) return `<div class="empty-state">Loading colourways…</div>`;
+  const q = pbFold(S.pbSearch || '');
+  const all = pbGroups();
+  PB.groups = all;
+  const list = q ? all.filter(g => g.key.includes(q)) : all;
+  let letter = '';
+  const rows = list.map(g => {
+    const first = (g.key[0] || '#').toUpperCase();
+    let head = '';
+    if (!q && first !== letter) { letter = first; head = `<div class="pb-letter">${esc(letter)}</div>`; }
+    const binHtml = g.bins.length
+      ? g.bins.map((b, i) => `<span class="pb-bin ${i ? 'also' : ''}" title="${b.qty} spools there">${esc(b.code)}</span>`).join('')
+      : g.usual ? `<span class="pb-bin">${esc(g.usual.code)}</span><span class="pb-note">its usual bin (empty now)</span>`
+      : (g.suggest ? `<span class="pb-bin new" title="${esc(g.suggest.why || '')}">${esc(g.suggest.code)}</span><span class="pb-note">new — none on the shelf</span>`
+                   : `<span class="pb-note">no bin</span>`);
+    const fib = Object.entries(g.fib).filter(([, x]) => x.wound || x.hank)
+      .map(([f, x]) => `${esc(f)} ${[x.wound ? x.wound + ' wound' : '', x.hank ? x.hank + ' hank' : ''].filter(Boolean).join(' · ')}`)
+      .join(' &nbsp;|&nbsp; ');
+    const idx = all.indexOf(g);
+    const isOpen = PB.open === g.key;
+    return `${head}<div class="pb-row ${isOpen ? 'open' : ''}">
+      <div class="pb-main">
+        <div class="pb-name">${esc(g.name)}</div>
+        <div class="pb-sub">${fib || 'none on the shelf'}</div>
+      </div>
+      <div class="pb-bins">${binHtml}</div>
+      <button class="pb-add" onclick="pbToggle(${idx})">${isOpen ? 'close' : '+ add to count'}</button>
+      ${isOpen ? pbFormHtml(g) : ''}
+    </div>`;
+  }).join('');
+  const log = PB.log.map((d, i) => `<div class="done-line wound"><span>&#8617; ${esc(d.text)}</span>
+    <span class="undo-link" onclick="pbUndo(${i})">↺ undo</span></div>`).join('');
+  return `<input class="search-input" id="pbSearch" placeholder="Type a colourway…" value="${esc(S.pbSearch || '')}"
+      oninput="S.pbSearch=this.value; S.pbFocus=true; render()" autocomplete="off">
+    ${log}
+    <div class="pb-count">${list.length} colourway${list.length === 1 ? '' : 's'}${q ? '' : ', A–Z'}</div>
+    ${rows || '<div class="empty-state">No colourway matches.</div>'}`;
+}
+
+function pbToggle(idx) {
+  const g = (PB.groups || [])[idx]; if (!g) return;
+  PB.open = PB.open === g.key ? null : g.key; S.pbFocus = false; render();
+}
+
+function pbFormHtml(g) {
+  const binOf = l => l.binCode ? ` · ${esc(l.binCode)}` : '';
+  const defLot = (g.bins[0] && g.lots.find(l => l.binId === g.bins[0].id && l.onHand + l.hank > 0)) || g.lots[0];
+  return `<div class="pb-form">
+    <div class="pb-form-cap">Only for spools Grist doesn't already count (a spare, or one written off). Adds them as back stock — not listed on a store.</div>
+    <label>Lot <select id="pbLot">${g.lots.map(l => `<option value="${l.id}" ${l === defLot ? 'selected' : ''}>${esc(l.lotNumber)} · ${esc(l.fiber || '')}${binOf(l)} · ${l.onHand} wound, ${l.hank} hank</option>`).join('')}</select></label>
+    <label>How many <input id="pbQty" type="number" min="1" value="1"></label>
+    <label>Form <select id="pbForm"><option value="wound">wound</option><option value="hank">hank</option></select></label>
+    <button class="glove sort" ${PB.busy ? 'disabled' : ''} onclick="pbSave()">Add to count</button>
+  </div>`;
+}
+
+async function pbSave() {
+  if (PB.busy) return;
+  const lotId = Number(document.getElementById('pbLot').value);
+  const qty = Math.round(Number(document.getElementById('pbQty').value) || 0);
+  const form = document.getElementById('pbForm').value;
+  if (!lotId || qty <= 0) { showToast('Enter how many'); return; }
+  const m = PB.model, L = m.cols.L;
+  PB.busy = true;
+  try {
+    // Read the lot fresh so two stations can't overwrite each other's counts.
+    const t = await grist.docApi.fetchTable('Production_Lots');
+    const i = t.id.indexOf(lotId); if (i < 0) throw new Error('lot not found');
+    const cur = c => Number(c && t[c] ? t[c][i] : 0) || 0;
+    const before = {}, after = {};
+    if (form === 'hank') { before[L.hank] = cur(L.hank); after[L.hank] = before[L.hank] + qty; }
+    else {
+      before[L.onHand] = cur(L.onHand); after[L.onHand] = before[L.onHand] + qty;
+      if (L.made) { before[L.made] = cur(L.made); after[L.made] = before[L.made] + qty; }
+    }
+    const lot = m.lots.find(l => l.id === lotId);
+    if (L.bin && lot && !lot.binId) {
+      const g = (PB.groups || []).find(x => x.lots.includes(lot));
+      const binId = (g && g.bins[0] && g.bins[0].id) || (g && g.usual && g.usual.id) || (g && g.suggest && g.suggest.id);
+      if (binId) { before[L.bin] = 0; after[L.bin] = binId; }
+    }
+    await grist.docApi.applyUserActions([['UpdateRecord', 'Production_Lots', lotId, after]]);
+    PB.log.unshift({ lotId, before, text: `${qty} ${form} ${lot ? lot.recipe.name + ' (' + lot.lotNumber + ')' : ''} added back` });
+    PB.open = null;
+    showToast(`Added ${qty} ${form} back`);
+    await loadPutBack(true);
+  } catch (e) {
+    console.error(e); showToast('Not saved: ' + (e.message || e));
+  }
+  PB.busy = false; render();
+}
+
+async function pbUndo(i) {
+  const d = PB.log[i]; if (!d) return;
+  try {
+    await grist.docApi.applyUserActions([['UpdateRecord', 'Production_Lots', d.lotId, d.before]]);
+    PB.log.splice(i, 1); showToast('Undone'); await loadPutBack(true); render();
+  } catch (e) { showToast('Undo failed: ' + (e.message || e)); }
 }
 
 /* ── Flagging a recipe from the floor ─────────────────────────────────
