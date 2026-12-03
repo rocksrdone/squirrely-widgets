@@ -6,16 +6,19 @@
    in shelf order (top shelf left to right, then the next shelf down), so a
    sheet can say "box 9 — C · Pro" and the numbers run in the order you walk.
 
+   Each box also has a Grist code in Dye Powder's DP- format — the letters,
+   plus 1, 2 … where a letter is split: DP-C1 … DP-C4, DP-HI, DP-QR2. That is
+   what Dye_Powder.Box stores.
+
    This list IS the shelf. When a box is relabelled or split, change it here
    and every sheet follows. Companies on the labels: CC (Country Classics),
    Dh (Dharma), Pro (PRO Chemical), Jaq (Jacquard — "J" in Grist).
    PF has no box of its own and is filed with Pro. A company not on a split
    letter's labels (a Jacquard D, say) goes to that letter's first box and is
    flagged "check", so nobody is sent to a box that doesn't exist.
-   U has no box on the shelf; it is filed with V ("V · all") until it gets one.
+   U has no box on the shelf; it is filed with V ("U–V · all").
 
-   Shared by Print Day (powder pull sheet) and anything else that needs to
-   say where a powder is. */
+   Shared by Print Day (powder pull sheet) and Dye Powder. */
 (function (root) {
   // [number, letters, companies or null for "all"]
   const BOXES = [
@@ -37,11 +40,23 @@
   ];
   const COMPANY = { CC: 'CC', DH: 'Dh', PRO: 'Pro', J: 'Jaq', JAQ: 'Jaq', JACQUARD: 'Jaq', PF: 'Pro' };
 
+  /* Same rule as Dye Powder's dyeLetter(): a name that still starts with its
+     brand ("Pro 370 Rhodamine Red WF") files under the colour, not P. */
+  const BRAND_TOKEN = /^(pro|cc|dh|pf|j|x)\b[\s.\-]*\d*[a-z]?[\s.\-]*/i;
   function firstLetter(name) {
-    const s = String(name || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
-    const m = /[A-Z]/.exec(s);
-    return m ? m[0] : '';
+    const s = String(name || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim()
+      .replace(BRAND_TOKEN, '').replace(/^[^A-Za-z]+/, '').toUpperCase();
+    return /^[A-Z]/.test(s) ? s[0] : '';
   }
+
+  const codeOf = {}, byCode = {};
+  BOXES.forEach(b => {
+    const same = BOXES.filter(x => x[1] === b[1]);
+    codeOf[b[0]] = 'DP-' + b[1] + (same.length > 1 ? String(same.indexOf(b) + 1) : '');
+    byCode[codeOf[b[0]]] = b;
+  });
+  const CODES = BOXES.map(b => codeOf[b[0]]);
+
   function lettersLabel(l) { return l.length > 2 ? l[0] + '–' + l[l.length - 1] : l.split('').join('–'); }
   function boxLabel(b) { return `${lettersLabel(b[1])} · ${b[2] ? b[2].join('/') : 'all'}`; }
 
@@ -55,9 +70,13 @@
     let hit = forLetter.find(b => !b[2] || b[2].includes(co));
     let check = false;
     if (!hit) { hit = forLetter[0]; check = true; }
-    const label = boxLabel(hit);
-    return { num: hit[0], label, code: String(hit[0]).padStart(2, '0') + ' · ' + label, check };
+    return { num: hit[0], label: boxLabel(hit), code: codeOf[hit[0]], check };
+  }
+  /* For a stored code (DP-C3): its number and painted label, or null. */
+  function describe(code) {
+    const b = byCode[String(code || '').trim().toUpperCase()];
+    return b ? { num: b[0], label: boxLabel(b), code: codeOf[b[0]] } : null;
   }
 
-  root.PowderBoxes = { BOXES, powderBox, boxLabel };
-})(window);
+  root.PowderBoxes = { BOXES, CODES, powderBox, describe, boxLabel, firstLetter };
+})(typeof window !== 'undefined' ? window : globalThis);

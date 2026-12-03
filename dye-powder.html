@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Dye Powder</title>
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<script src="powder-boxes.js?v=20261203b"></script>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Inter:wght@300;400;500;600&display=swap');
 :root {
@@ -193,12 +194,14 @@ td.mono, th.mono { font-family: 'DM Mono', monospace; }
    happily merge a dye jar into a spool bin. Never pass these codes to
    normBin() and never pass made-dye codes through here. */
 const BOX_PREFIX = 'DP-';
-const DEFAULT_BOXES = [
+/* The acid shelf's boxes come from powder-boxes.js — the one list of what is
+   painted on each box, numbered in shelf order (re-boxed 2026-12-03:
+   letters split by company, e.g. DP-C1 "C · CC" … DP-C4 "C · Jaq"). */
+const DEFAULT_BOXES = (window.PowderBoxes ? PowderBoxes.CODES : [
   'DP-A','DP-B1','DP-B2','DP-C','DP-D','DP-E','DP-F','DP-G','DP-HIJ','DP-KL',
   'DP-M','DP-N','DP-O','DP-P1','DP-P2','DP-Q','DP-R','DP-S1','DP-S2','DP-T',
-  'DP-UV','DP-WXYZ'
-];
-const BOX_STORE = 'ss.dyePowder.boxes.v1';
+  'DP-UV','DP-WXYZ']).slice();
+const BOX_STORE = 'ss.dyePowder.boxes.v2';
 const SIZE_STORE = 'ss.dyePowder.sizes.v3';
 const NO_LETTER = '#';
 
@@ -289,7 +292,10 @@ function boxLetters(code) {
   return m && m[1] ? m[1].split('') : [];
 }
 function boxLabel(code) {
-  // What is painted on the box: DP-B1 reads as B-1, DP-HIJ reads as H-I-J.
+  // A box on the current shelf reads as its number and painted label: "9 · C · Pro".
+  const pb = window.PowderBoxes && PowderBoxes.describe(code);
+  if (pb) return pb.num + ' · ' + pb.label;
+  // Older codes: DP-B1 reads as B-1, DP-HIJ reads as H-I-J.
   const named = BOX_NAMES[String(code || '').trim().toUpperCase()];
   if (named) return named;
   const m = /^(?:DP|DR)-([A-Z]+)(\d*)$/.exec(String(code || '').trim().toUpperCase());
@@ -298,6 +304,8 @@ function boxLabel(code) {
   return m[2] ? letters + '-' + m[2] : letters;
 }
 function boxSort(a, b) {
+  const pa = window.PowderBoxes && PowderBoxes.describe(a), pb = window.PowderBoxes && PowderBoxes.describe(b);
+  if (pa && pb) return pa.num - pb.num;
   const la = boxLetters(a)[0] || 'ZZ', lb = boxLetters(b)[0] || 'ZZ';
   if (la !== lb) return la.localeCompare(lb);
   return String(a).localeCompare(String(b), undefined, { numeric: true });
@@ -492,6 +500,11 @@ function defaultBoxFor(dyeId) {
   if (!d) return '';
   const mine = (jarsByDye[dyeId] || []).find(j => j.Box);
   if (mine) return mine.Box;
+  // Acid dyes: the shelf's own rule — first letter, then company.
+  if (d.rack !== 'DR' && window.PowderBoxes) {
+    const pb = PowderBoxes.powderBox(d.Dye_Name, d.Brand);
+    if (pb) return pb.code;
+  }
   const boxes = boxesForLetter(d.letter, d.rack);
   if (!boxes.length) return '';
   // Where the rest of this letter already lives, so a split letter keeps
