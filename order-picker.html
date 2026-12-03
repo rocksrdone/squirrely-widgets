@@ -8,6 +8,8 @@
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
 <script src="settings.js?v=20261101"></script>
 <script src="close-check.js?v=20261202"></script>
+<script src="stock-ops.js?v=20261119"></script>
+<script src="stock-reserve.js?v=20261202"></script>
 <script src="photo-status.js"></script>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Libre+Baskerville:ital,wght@0,700;1,400&family=Inter:wght@300;400;500;600&display=swap');
@@ -1118,6 +1120,10 @@ async function refreshFromShopify() {
   const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), SYNC_TIMEOUT_MS) : null;
 
+  // Lines that already exist, so only lines this refresh creates get auto-reserved.
+  let linesBefore = null;
+  try { linesBefore = new Set((await grist.docApi.fetchTable('Work_Order_Lines')).id || []); } catch (e) { linesBefore = null; }
+
   try {
     const res = await fetch(SYNC_WEBHOOK_URL, {
       method: 'GET', cache: 'no-store', headers: await SSSettings.hookHeaders(),
@@ -1130,6 +1136,7 @@ async function refreshFromShopify() {
     // it. Re-read rather than patching allOrders from the response, so what is
     // on screen is what is actually stored.
     await loadOrders();
+    await autoReserveNewLines(linesBefore);
     const stamp = document.getElementById('syncStamp');
     if (stamp) stamp.textContent = 'last refreshed ' + new Date().toLocaleTimeString();
   } catch (e) {
@@ -1151,6 +1158,38 @@ async function refreshFromShopify() {
   } finally {
     if (timer) clearTimeout(timer);
     setRefreshBusy(false);
+  }
+}
+
+/* Auto-reserve: a line that came in on this refresh and that ONE dye lot can
+   cover in full gets that stock reserved straight away (same rules as Stock
+   Pull — stock-reserve.js). It lands on the Jobs list to pull, exactly as
+   Stock Pull's "→ Jobs" does; nothing is boxed. Lines stock can't fully cover
+   are left for dyeing. Off when Settings.Auto_Reserve_On_Import = 0. */
+async function autoReserveNewLines(linesBefore) {
+  const box = document.getElementById('syncReport');
+  const note = (html, cls) => { if (box) box.insertAdjacentHTML('beforeend', `<div class="sync-box ${cls || ''}">${html}</div>`); };
+  try {
+    if (!linesBefore || !window.StockReserve || !window.StockOps) return;
+    if (window.SSSettings && SSSettings.num('Auto_Reserve_On_Import', 1) === 0) return;
+    const wol = await grist.docApi.fetchTable('Work_Order_Lines');
+    const fresh = new Set((wol.id || []).filter(id => !linesBefore.has(id)));
+    if (!fresh.size) return;
+    const st = await StockReserve.loadState(grist.docApi);
+    const { rows, noStock } = StockReserve.planPulls(st, fresh);
+    if (!rows.length) {
+      if (noStock) note(`${noStock} new line${noStock === 1 ? '' : 's'} can't be filled from a single lot in stock — left for dyeing.`);
+      return;
+    }
+    const res = await StockReserve.reserve(grist.docApi, st, rows, true);
+    if (!res.ok) { note(`Didn't auto-reserve: ${esc(res.stale.join(', '))} changed while loading. Open <strong>Stock Pull</strong> to reserve by hand.`, 'warn'); return; }
+    const list = rows.map(r => `${esc((r.recipe && r.recipe.name) || '?')} ${r.qty} → ${esc(r.order.number || '')}`).join(', ');
+    note(`<strong>Reserved ${res.spools} spool${res.spools === 1 ? '' : 's'} from stock</strong> for ${rows.length} new line${rows.length === 1 ? '' : 's'} (one dye lot each) — they're on the <strong>Jobs</strong> list to pull: ${list}.`
+      + (noStock ? ` ${noStock} other new line${noStock === 1 ? '' : 's'} left for dyeing.` : ''), 'good');
+    await loadOrders();
+  } catch (e) {
+    console.error('Auto-reserve failed', e);
+    note(`Auto-reserve didn't run (${esc(e.message || e)}). Nothing was reserved — use <strong>Stock Pull</strong>.`, 'warn');
   }
 }
 

@@ -63,6 +63,8 @@ No keys, document ids or customer data belong in this repo — it is public. Wid
 - `settings.js` — reads the `Settings` table (key/value) with defaults, so a missing setting never breaks a widget.
 - `stock-ops.js` — lot stock moves and reservations (on hand, hank, vendor, retail, made), shared by Jobs, Lot Desk, Stock Pull, Wind & Box, Quick Log and others.
 - `label-draw.js` — label and barcode drawing shared by Label Batch and Barcode Desk.
+- `stock-reserve.js` — the one-dye-lot rule for filling order lines from stock; used by Stock Pull, Order Picker's auto-reserve after Refresh from Shopify, and the Day Board.
+- `health-checks.js` — the Day Board's read-only Data health checks (lot balance, double counts, closed-but-unpacked, unlinked or undated lines, lines stock could fill).
 - `close-check.js` — the "is this order finished?" panel shown before Close order in Order Picker and Quick Log (unpacked spools, unfilled lines, payment, shipment), with Mark packed & close.
 - `bag-cards.js`, `photo-push.js`, `photo-status.js`, `dye-mix.js` — bag cards, photo upload/status and dye-mix maths.
 

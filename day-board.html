@@ -6,6 +6,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
 <script src="settings.js"></script>
+<script src="stock-ops.js?v=20261119"></script>
+<script src="stock-reserve.js?v=20261202"></script>
+<script src="health-checks.js?v=20261202"></script>
 <style>
   :root {
     --ink: #3A3028; --rule: #DDD3C7; --paper: #FDFBF7; --card: #FFFFFF;
@@ -145,6 +148,11 @@
   <div class="panel" id="p-alerts">
     <div class="panel-head"><span class="panel-title">Needs attention</span><span class="count" id="c-alerts">—</span></div>
     <div id="b-alerts"><div class="empty">Loading…</div></div>
+  </div>
+
+  <div class="panel" id="p-health">
+    <div class="panel-head"><span class="panel-title">Data health</span><span class="count" id="c-health">—</span></div>
+    <div id="b-health"><div class="empty">Checking…</div></div>
   </div>
 
   <div class="panel" id="p-orders">
@@ -955,6 +963,33 @@ function renderFloor() {
     + '</div></div>').join('');
 }
 
+/* ---------- data health (health-checks.js) ----------
+   Runs separately from loadAll so a slow or failing check never holds up the
+   rest of the board. Read-only. */
+let healthBusy = false;
+async function loadHealth() {
+  if (healthBusy || !window.HealthChecks) return;
+  healthBusy = true;
+  const box = document.getElementById('b-health');
+  try {
+    const found = await HealthChecks.run(grist.docApi);
+    const bad = found.filter(f => f.level === 'bad').length, warn = found.filter(f => f.level === 'warn').length;
+    setCount('c-health', bad ? String(bad + warn) : (warn ? String(warn) : 'clear'), bad ? 'hot' : (warn ? 'warn' : 'ok'));
+    box.innerHTML = found.length ? found.map(f => '<div class="row"><div class="row-top">'
+      + '<span class="row-main">' + esc(f.title) + '</span>'
+      + '<span class="tag ' + (f.level === 'bad' ? 't-red' : f.level === 'warn' ? 't-amber' : 't-blue') + '">'
+      + (f.level === 'bad' ? 'fix' : f.level === 'warn' ? 'check' : 'can do') + '</span></div>'
+      + (f.detail ? '<div class="row-sub">' + esc(f.detail) + '</div>' : '')
+      + '<div class="row-sub"><em>' + esc(f.where) + '</em></div></div>').join('')
+      : '<div class="empty">Every lot balances, nothing double-counted, every open line linked and dated.</div>';
+  } catch (e) {
+    console.error('Data health failed', e);
+    setCount('c-health', '?', 'warn');
+    box.innerHTML = '<div class="empty">Could not run the checks: ' + esc(e.message || String(e)) + '</div>';
+  }
+  healthBusy = false;
+}
+
 /* ---------- render ---------- */
 function renderAll() {
   renderFloor();
@@ -983,6 +1018,8 @@ try {
   // Refresh when the underlying data changes, plus a slow tick so elapsed
   // clock times and the header time stay honest without hammering Grist.
   grist.onRecords(() => {});
+  loadHealth();
+  setInterval(() => { loadHealth(); }, 15 * 60 * 1000);
   tickTimer = setInterval(() => { paintHeader(); renderClock(); }, 30000);
   setInterval(() => { loadAll().catch(() => {}); }, 5 * 60 * 1000);
 } catch (e) {
