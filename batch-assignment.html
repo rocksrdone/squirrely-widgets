@@ -507,16 +507,22 @@ function assignBin(state, idx, recipeId, fiberName, qty) {
 
 /* ── Prep station codes — KEEP BYTE-IDENTICAL (print-day, batch-assignment, batch-planner) ──
    Boxes P-A1 .. P-C4: letters are rows (A on top), numbers along the row.
-   Each box takes TWO pots, front then back: pot 1 is P-A1 front, pot 2 P-A1
-   back, pot 3 P-A2 front … 24 pots in all. The pot's sheet, tag and dyes go in
+   Each position has a FRONT bin and a BACK bin, one pot each. Pots fill all
+   the fronts first — pot 1 P-A1 front … pot 12 P-C4 front — then the backs,
+   pot 13 P-A1 back … pot 24 P-C4 back (changed 2026-12-07; was front/back
+   per box). The pot's sheet, tag and dyes go in
    its slot. Replaced the S- staging shelf and the planner's P1-P3 jar zones
    on 2026-11-04. */
 const PREP_ROWS = 3, PREP_COLS = 4, PREP_SIDES = ['front', 'back'];
 const PREP_SLOTS = PREP_ROWS * PREP_COLS * PREP_SIDES.length;
 function prepCode(index0) {
   if (!(index0 >= 0) || index0 >= PREP_SLOTS) return '';
-  const box = Math.floor(index0 / PREP_SIDES.length);
-  return 'P-' + 'ABCDEFGHIJKL'[Math.floor(box / PREP_COLS)] + (box % PREP_COLS + 1) + ' ' + PREP_SIDES[index0 % PREP_SIDES.length];
+  // All the FRONT bins first (A1…A4, B1…B4, C1…C4), then all the BACK bins
+  // in the same order — the back row is only reached on a big day.
+  const perSide = PREP_ROWS * PREP_COLS;
+  const side = PREP_SIDES[Math.floor(index0 / perSide)];
+  const box = index0 % perSide;
+  return 'P-' + 'ABCDEFGHIJKL'[Math.floor(box / PREP_COLS)] + (box % PREP_COLS + 1) + ' ' + side;
 }
 // ───────────────────────────────────────────────────────────────────
 
