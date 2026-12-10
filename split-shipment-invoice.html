@@ -422,7 +422,7 @@ tr.fully-shipped td { opacity: .5; }
 <body>
 
 <h1>Split Shipment Invoice</h1>
-<div class="sub">Pull a Shopify order or draft, choose what is physically going in this box, print a standalone commercial invoice for just that box. <span style="font-family:'DM Mono',monospace; color:#B0A396;">build 2026-11-20-e</span></div>
+<div class="sub">Pull a Shopify order or draft, choose what is physically going in this box, print a standalone commercial invoice for just that box. <span style="font-family:'DM Mono',monospace; color:#B0A396;">build 2026-12-10-a</span></div>
 
 <div class="no-print-box">
   <div class="lookup-row">
@@ -2674,6 +2674,52 @@ let _readyT = null;
 ['input', 'change', 'click'].forEach(ev => document.addEventListener(ev, () => { clearTimeout(_readyT); _readyT = setTimeout(renderReady, 120); }));
 window.addEventListener('beforeprint', renderReady);
 
+/* Photograph the sheet once, then cut the picture into Letter pages. Page
+   breaks land between table rows / blocks, never through a line of text. */
+async function renderSheetToPdf(pdf, sheet) {
+  const SCALE = 2, MARGIN = 24;
+  const pageW = pdf.internal.pageSize.getWidth();
+  const pageH = pdf.internal.pageSize.getHeight();
+  const imgW = pageW - 2 * MARGIN;
+
+  const canvas = await window.html2canvas(sheet, {
+    scale: SCALE, backgroundColor: '#ffffff', width: 820, windowWidth: 820,
+  });
+  const pxPerPt = canvas.width / imgW;
+  const pageHpx = Math.floor((pageH - 2 * MARGIN) * pxPerPt);
+
+  // Safe places to break: the bottom edge of every row and block in the sheet.
+  const box = sheet.getBoundingClientRect();
+  const cssToPx = canvas.width / box.width;
+  const breaks = new Set([canvas.height]);
+  sheet.querySelectorAll('tr, p, h1, h2, h3, h4, section, div').forEach(el => {
+    const r = el.getBoundingClientRect();
+    if (r.height > 0 && r.height * cssToPx < pageHpx) breaks.add(Math.round((r.bottom - box.top) * cssToPx));
+  });
+  const sorted = [...breaks].sort((a, b) => a - b);
+
+  let start = 0, first = true;
+  while (start < canvas.height - 2) {
+    const limit = start + pageHpx;
+    let end = canvas.height <= limit ? canvas.height : 0;
+    if (!end) {
+      for (const b of sorted) { if (b > start + pageHpx * 0.4 && b <= limit) end = b; }
+      if (!end) end = limit;               // nothing fits: hard cut
+    }
+    const slice = document.createElement('canvas');
+    slice.width = canvas.width;
+    slice.height = end - start;
+    const ctx = slice.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, slice.width, slice.height);
+    ctx.drawImage(canvas, 0, start, canvas.width, end - start, 0, 0, canvas.width, end - start);
+    if (!first) pdf.addPage();
+    pdf.addImage(slice.toDataURL('image/jpeg', 0.92), 'JPEG', MARGIN, MARGIN, imgW, (end - start) / pxPerPt);
+    first = false;
+    start = end;
+  }
+}
+
 async function downloadPDF() {
   if (!window.jspdf || !window.html2canvas) {
     alert('PDF library failed to load (check your connection) — use the Print button instead.');
@@ -2685,31 +2731,28 @@ async function downloadPDF() {
 
   const invoiceNum = (document.getElementById('invoiceNumber').value || 'invoice').trim();
 
+  // Off-screen but laid out normally (absolute, not fixed: a fixed element far
+  // off-screen made jsPDF's own HTML renderer print blank pages and pile every
+  // row on top of each other once the invoice ran past one page).
   const snapshot = buildPrintableSnapshot();
-  snapshot.style.position = 'fixed';
-  snapshot.style.top = '-99999px';
-  snapshot.style.left = '0';
+  const holder = document.createElement('div');
+  holder.style.cssText = 'position:absolute; left:-10000px; top:0; width:820px; background:#fff;';
   snapshot.style.width = '820px';
   snapshot.style.background = 'white';
-  document.body.appendChild(snapshot);
+  holder.appendChild(snapshot);
+  document.body.appendChild(holder);
 
   try {
     const { jsPDF } = window.jspdf;
     const pdf = new jsPDF({ unit: 'pt', format: 'letter' });
-    await pdf.html(snapshot, {
-      x: 24,
-      y: 24,
-      width: 564,
-      windowWidth: 820,
-      html2canvas: { scale: 2, backgroundColor: '#ffffff' },
-    });
+    await renderSheetToPdf(pdf, snapshot);
     pdf.save(`${invoiceNum}.pdf`);
     saveInvoiceCopy(pdf, invoiceNum);   // not awaited: the download is already done
   } catch (e) {
     console.error(e);
     alert('PDF generation failed — try the Print button instead.');
   } finally {
-    document.body.removeChild(snapshot);
+    document.body.removeChild(holder);
     btn.disabled = false;
     btn.textContent = '⬇ Download PDF';
   }
