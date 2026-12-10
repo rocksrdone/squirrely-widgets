@@ -422,7 +422,7 @@ tr.fully-shipped td { opacity: .5; }
 <body>
 
 <h1>Split Shipment Invoice</h1>
-<div class="sub">Pull a Shopify order or draft, choose what is physically going in this box, print a standalone commercial invoice for just that box. <span style="font-family:'DM Mono',monospace; color:#B0A396;">build 2026-12-10-a</span></div>
+<div class="sub">Pull a Shopify order or draft, choose what is physically going in this box, print a standalone commercial invoice for just that box. <span style="font-family:'DM Mono',monospace; color:#B0A396;">build 2026-12-10-b</span></div>
 
 <div class="no-print-box">
   <div class="lookup-row">
@@ -2592,7 +2592,7 @@ function buildPrintableSnapshot() {
   });
 
   // Match what the Print view hides.
-  clone.querySelectorAll('.meta-item.internal-only, .net-note, tr.zero-qty, .col-check, .col-qty-ordered, .col-qty-shipped, .table-tools, .cert-controls, .screen-only')
+  clone.querySelectorAll('.meta-item.internal-only, .net-note, .renamed-from, tr.zero-qty, .col-check, .col-qty-ordered, .col-qty-shipped, .table-tools, .cert-controls, .screen-only')
     .forEach(el => el.remove());
   const certClone = clone.querySelector('#certBlock');
   if (certClone && certClone.classList.contains('hidden')) certClone.remove();
@@ -2688,15 +2688,18 @@ async function renderSheetToPdf(pdf, sheet) {
   const pxPerPt = canvas.width / imgW;
   const pageHpx = Math.floor((pageH - 2 * MARGIN) * pxPerPt);
 
-  // Safe places to break: the bottom edge of every row and block in the sheet.
+  // Safe places to break: the bottom edge of a row or block, as long as no
+  // other row or small block (a totals box, a field) is cut in half there.
   const box = sheet.getBoundingClientRect();
   const cssToPx = canvas.width / box.width;
-  const breaks = new Set([canvas.height]);
+  const spans = [];
   sheet.querySelectorAll('tr, p, h1, h2, h3, h4, section, div').forEach(el => {
     const r = el.getBoundingClientRect();
-    if (r.height > 0 && r.height * cssToPx < pageHpx) breaks.add(Math.round((r.bottom - box.top) * cssToPx));
+    if (r.height > 0 && r.height * cssToPx < pageHpx * 0.5)
+      spans.push([(r.top - box.top) * cssToPx, (r.bottom - box.top) * cssToPx]);
   });
-  const sorted = [...breaks].sort((a, b) => a - b);
+  const clear = y => !spans.some(([t, b]) => t < y - 3 && b > y + 3);
+  const sorted = [...new Set(spans.map(s => Math.round(s[1] + 2)).filter(clear))].sort((a, b) => a - b);
 
   let start = 0, first = true;
   while (start < canvas.height - 2) {
