@@ -740,7 +740,19 @@ function rowHtml(l) {
 function binMatch(b) {
   const q = normalize(S.search || '');
   if (!q) return true;
-  return normalize(`${b.customerName} ${b.orderNumber} ${b.itemList.map(i => i.name).join(' ')}`).includes(q);
+  return binHeadMatch(b) || b.itemList.some(i => normalize(i.name).includes(q));
+}
+/* Searching a customer or order number shows the whole order; searching a
+   colourway shows just that colourway in every order that has it, so the
+   labeller sees each place it's needed without the rest of each order. */
+function binHeadMatch(b) {
+  const q = normalize(S.search || '');
+  return !q || normalize(`${b.customerName} ${b.customerCode || ''} ${b.orderNumber} ${orderBinCode(b.customerCode, b.orderNumber)}`).includes(q);
+}
+function binItemsShown(b) {
+  if (binHeadMatch(b)) return b.itemList;
+  const q = normalize(S.search || '');
+  return b.itemList.filter(i => normalize(i.name).includes(q));
 }
 
 /* ── Sort step: wound → order bin → labelled ──────────────────────────
@@ -1198,7 +1210,9 @@ function binsHtml(withTitle) {
     const bin = orderBinCode(b.customerCode, b.orderNumber);
     const canSort = !!S.cols.ALLOC.orderBin;
 
-    const rows = b.itemList.map(it => {
+    const shownItems = binItemsShown(b);
+    const hiddenN = b.itemList.length - shownItems.length;
+    const rows = shownItems.map(it => {
       const hankRow = it.hankQty > 0 ? `<div class="bin-item">
            <span class="bin-item-name">${esc(it.name)} <span class="bin-item-qty">&times;${it.hankQty}</span>
              <span style="font-size:11px;color:#B07D2A;font-weight:600"> in hank &mdash; wind first</span> ${photoBadge(lineIdOfKey(it.key), true)}</span>
@@ -1258,7 +1272,7 @@ function binsHtml(withTitle) {
                  title="Mark all ${openItems} remaining colorways labelled and boxed">All ${openItems} done</button>`) : ''}
         </div>
         ${S.photos ? SSPhotos.orderBanner(S.photos.order(b.woId)) : ''}
-        <div class="bin-items">${rows}</div>
+        <div class="bin-items">${rows}${hiddenN > 0 ? `<div class="bin-item" style="color:#8B7D72;font-size:12px;font-style:italic">+ ${hiddenN} other colourway${hiddenN === 1 ? '' : 's'} in this order — search the customer to see them all</div>` : ''}</div>
       </div>`;
   }).join('');
 }
