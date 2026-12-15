@@ -7,6 +7,8 @@
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
 <script src="stock-ops.js?v=20261203b"></script>
 <script src="settings.js"></script>
+<script src="dye-mix.js"></script>
+<script src="prep-bins.js?v=20261215"></script>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Libre+Baskerville:ital,wght@0,700;1,400&family=Inter:wght@300;400;500;600&display=swap');
 :root {
@@ -664,6 +666,7 @@ async function loadForRecipe(record) {
   BIN_CAPACITY = SSSettings.num('Back_Stock_Bin_Capacity', 150);
   POT_SIZES = SSSettings.list('Pot_Size_Buttons', [5, 6, 7, 8, 9, 10]);
   PUTAWAY_DEFAULT_ML = SSSettings.num('Putaway_Default_mL', 20);
+  PB_BA = window.PrepBins ? await PrepBins.load(grist.docApi).catch(() => null) : null;
 
   try {
     const [woTable, wolTable, compTable, recipesTable, dyesTable, stockTableUpfront, mixPartsTable] = await Promise.all([
@@ -1116,7 +1119,8 @@ async function loadForRecipe(record) {
         if ((dyesByRecipeId[planRecipes[i]] || []).includes(dyeId)) { nextIdx = i; break; }
       }
       if (nextIdx < 0) return null; // not needed again today — it goes in a bin
-      const slot = prepCode(nextIdx);
+      const saved = PB_BA && PB_BA.byRecipe[planRecipes[nextIdx]];
+      const slot = (saved && saved.bin) || (PB_BA && PB_BA.active.length ? '' : prepCode(nextIdx));
       if (!slot) return null;        // past the last prep slot — back on the shelf
 
       return {
@@ -1189,6 +1193,33 @@ async function loadForRecipe(record) {
     document.getElementById('content').innerHTML =
       `<div class="empty-state">Failed to load.<br><span style="font-size:10px;color:#8B7D72">${msg}</span></div>`;
   }
+}
+
+let PB_BA = null, pbArmed = false;
+/* This pot's saved prep bin, and the one-tap "pot done" that frees it and
+   passes its jars/powders on to the next bin that needs them. Not automatic:
+   a big order can take several pots, and only you know when the last is out. */
+function prepBinBar() {
+  const row = PB_BA && currentEntry && PB_BA.byRecipe[currentEntry.recipeId || (currentEntry.record && currentEntry.record.id)];
+  if (!row) return '';
+  return `<div class="pull-row" style="background:#EEF4F2;border-color:#BFD8D1">
+    <span>Prep bin <b>${esc(row.bin || 'none')}</b>${row.state === 'Prepped' ? ' · set up' : ''}</span>
+    <button class="pull-btn" onclick="finishPrepBin(${row.id})">${pbArmed ? 'Tap again — free the bin' : 'All pots done · free bin'}</button>
+  </div>`;
+}
+async function finishPrepBin(rowId) {
+  if (!pbArmed) { pbArmed = true; render(); setTimeout(() => { pbArmed = false; render(); }, 4000); return; }
+  pbArmed = false;
+  try {
+    const r = PrepBins.finishActions(PB_BA, rowId);
+    await grist.docApi.applyUserActions(r.actions);
+    const msg = [];
+    r.moved.forEach(m => msg.push(`${(PB_BA.dyes[m.it.dyeId] || {}).name} → ${m.to.bin}`));
+    if (r.back.length) msg.push(`${r.back.length} back to the shelf`);
+    PB_BA = await PrepBins.load(grist.docApi).catch(() => null);
+    render();
+    showToast('Bin freed.' + (msg.length ? ' ' + msg.join(' · ') : ''));
+  } catch (e) { showToast('Could not free the bin: ' + (e.message || e)); }
 }
 
 function render() {
@@ -1387,6 +1418,7 @@ function render() {
       <button class="draft-mini" id="draftBtn" onclick="createColorDraft()" title="Combined leftovers into something new?">🎨 draft</button>
     </div>
     ${leftoverHtml}
+    ${prepBinBar()}
     ${coverageHtml}
     ${potPanelHtml}
     ${runningHtml}

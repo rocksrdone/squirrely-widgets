@@ -7,6 +7,8 @@
 <title>Batch Planner</title>
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
 <script src="settings.js"></script>
+<script src="dye-mix.js"></script>
+<script src="prep-bins.js?v=20261215"></script>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Inter:wght@300;400;500;600&display=swap');
 :root {
@@ -275,8 +277,14 @@ function dyeLabel(dyeId) {
   return [d.Dye_Name, d.Brand].filter(Boolean).join(' — ');
 }
 
+let PB = null;   // saved prep bins (PrepBins state)
+async function loadPrepBins() {
+  try { PB = await PrepBins.load(grist.docApi); } catch (e) { PB = null; console.warn('Prep_Bins:', e); }
+}
+
 async function loadAll() {
   await SSSettings.load();
+  await loadPrepBins();
   workOrders = {};
   recipes = {};
   dyes = {};
@@ -691,13 +699,27 @@ function runPlan() {
   groups.forEach(g => g.lines.forEach(line => lastSequence.push(line)));
   // Each pot's prep slot, in running order: P-A1 front … P-C4 front, then P-A1 back …
   // Past the 24th pot there is no slot; the tag says so instead of inventing one.
+  // Bins are saved (Prep_Bins): a pot already holding a bin keeps it, and a
+  // new or pulled-forward pot takes the next EMPTY bin. Nothing on the shelf
+  // moves when the plan is re-run. Without the table, fall back to counting.
   zoneTagsByLine = {};
+  const preview = PB ? PrepBins.planActions(PB, planJobs(), PrepBins.todaySec(), null).binByRecipe : null;
   lastSequence.forEach((line, i) => {
-    zoneTagsByLine[line.id] = [{ slot: prepCode(i) || 'no prep slot (station full)' }];
+    const slot = preview ? preview[line.recipeId] : prepCode(i);
+    const keep = PB && PB.byRecipe[line.recipeId];
+    zoneTagsByLine[line.id] = [{ slot: (slot || 'no prep slot (station full)') + (keep ? ' · already set up' : '') }];
   });
 
   renderPlan(groups);
   renderWaiting(waiting);
+}
+
+function planJobs() {
+  return lastSequence.map(job => ({
+    recipeId: job.recipeId,
+    lineIds: (job.lines || []).map(l => l.id).filter(Boolean),
+    spools: job.qtyRemaining || job.qtyNeeded || 0,
+  }));
 }
 
 async function saveTodaysPlan() {
@@ -706,6 +728,18 @@ async function saveTodaysPlan() {
   btn.disabled = true;
   const planDate = todayEpochSeconds();
   try {
+    // Bins first: keep every pot's saved bin, give new pots the next empty one.
+    await loadPrepBins();
+    let binByRecipe = null, binMsg = '';
+    if (PB) {
+      const stillQueued = new Set(queueJobs.map(j => j.recipeId));
+      const r = PrepBins.planActions(PB, planJobs(), planDate, stillQueued);
+      if (r.actions.length) await grist.docApi.applyUserActions(r.actions);
+      binByRecipe = r.binByRecipe;
+      binMsg = ` Bins: ${r.kept} kept, ${r.added} new${r.freed ? `, ${r.freed} freed` : ''}${r.held ? `, ${r.held} still set up for later` : ''}${r.full ? ` — ${r.full} pot${r.full === 1 ? '' : 's'} got no bin (station full)` : ''}.`;
+      await loadPrepBins();
+    }
+
     // Replace any plan already saved for today — this is a re-plan, not an append.
     const existing = await grist.docApi.fetchTable('Day_Plan');
     const ids = existing.id || [];
@@ -719,11 +753,9 @@ async function saveTodaysPlan() {
     let lineCount = 0;
     lastSequence.forEach(job => {
       seq++;
-      const tags = zoneTagsByLine[job.id] || [];
-      // The pot's prep slot, e.g. "P-A2 front". Batch Assignment and Print Day
-      // recompute it from Sequence, so there's one source of truth; this column
-      // is for reading the table in Grist (and the Dye Prep Sheet header).
-      const slotSummary = (tags[0] && tags[0].slot) || '—';
+      // The pot's saved prep bin, e.g. "P-A2 front" (Prep_Bins is the truth;
+      // this copy is for reading Day_Plan in Grist and older sheets).
+      const slotSummary = (binByRecipe && binByRecipe[job.recipeId]) || prepCode(seq - 1) || '—';
       // One row per real order line so each customer's order stays traceable,
       // but every line of a job shares a Sequence — they're one trip to the kettle.
       job.lines.forEach(line => {
@@ -739,7 +771,8 @@ async function saveTodaysPlan() {
     });
 
     await grist.docApi.applyUserActions(actions);
-    showToast(`Saved — ${seq} colorway${seq === 1 ? '' : 's'} covering ${lineCount} order line${lineCount === 1 ? '' : 's'}${stale.length ? ' (replaced earlier plan)' : ''}.`);
+    showToast(`Saved — ${seq} colorway${seq === 1 ? '' : 's'} covering ${lineCount} order line${lineCount === 1 ? '' : 's'}${stale.length ? ' (replaced earlier plan)' : ''}.${binMsg}`);
+    runPlan();
   } catch (e) {
     console.error('Failed to save day plan:', e);
     const msg = (e && (e.message || e.toString())) || 'unknown error';

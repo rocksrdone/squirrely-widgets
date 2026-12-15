@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Prep Bins</title>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<script src="settings.js"></script>
+<script src="dye-mix.js"></script>
+<script src="powder-boxes.js?v=20261203"></script>
+<script src="prep-bins.js?v=20261215"></script>
+<!--
+  Prep Bins — the prep station, live, for a tablet.
+
+  Three rows (A top, C bottom) x four bins, each with a front and a back half.
+  Every bin shows the pot it holds: colourway, photo, orders, spools, and how
+  many of its jars/powders are in. Bins are saved (Prep_Bins), so re-running
+  Set Workday never moves a pot that already has one.
+
+    Bins       — the rack. Tap a bin: tick each jar/powder as it goes in, see
+                 where a shared one already is, mark the bin set up, move it,
+                 or free it when the pots are done.
+    Pull jars  — every jar needed, walked shelf bin by shelf bin (S-A1 …),
+                 with the prep bin it goes to. Tick as you place it.
+    Pull powders — same for powder tubs, walked by powder box number.
+
+  A jar or powder tub lives in ONE prep bin. If two pots need it, it goes in
+  the first and the other bin says "already in P-A1". When the first pot is
+  done, it moves on to the next bin that needs it.
+
+  Search finds a colourway, order, customer or dye and lights up its bin.
+  Refreshes itself every 20 seconds so two tablets agree.
+  Never uses confirm()/prompt(): a native dialog can freeze a Grist iframe.
+-->
+<style>
+  :root {
+    --ink: #3A3028; --rule: #DDD3C7; --paper: #FDFBF7; --muted: #8B7D72;
+    --teal: #2A6B6B; --teal-light: #E4F0EF;
+    --done-bg: #E8F3E8; --done-text: #2D6A2D;
+    --warn-bg: #FBF0E4; --warn-text: #8B5A2A;
+    --bad: #8B3A2A; --blue: #1F5F8B;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px; background: var(--paper); color: var(--ink);
+    font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 14px; }
+  .top { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
+  .title { font-size: 18px; font-weight: 700; }
+  .sum { font-size: 12.5px; color: var(--muted); }
+  .tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+  .tab { flex: 1; font: inherit; font-weight: 600; padding: 12px 8px; border-radius: 8px;
+    border: 1.5px solid var(--rule); background: white; color: var(--ink); cursor: pointer; }
+  .tab.on { background: var(--teal); border-color: var(--teal); color: white; }
+  .tab .n { display: inline-block; min-width: 22px; padding: 1px 7px; border-radius: 10px; background: rgba(0,0,0,.08); font-size: 12px; margin-left: 4px; }
+  .tab.on .n { background: rgba(255,255,255,.25); }
+  .search { width: 100%; font: inherit; font-size: 15px; padding: 11px 12px; border: 1.5px solid var(--rule);
+    border-radius: 8px; background: white; color: var(--ink); margin-bottom: 10px; }
+  .hits { font-size: 13px; margin: -4px 2px 10px; }
+  .hits b { color: var(--teal); }
+
+  .sides { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 900px) { .sides { grid-template-columns: 1fr; } }
+  .side h3 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .rack { display: grid; grid-template-columns: 22px repeat(4, 1fr); gap: 6px; align-items: stretch; }
+  .rowlbl { display: flex; align-items: center; justify-content: center; font-weight: 700; color: var(--muted); }
+  .cell { position: relative; min-height: 118px; border: 1.5px solid var(--rule); border-radius: 9px; background: white;
+    padding: 6px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; overflow: hidden; }
+  .cell.empty { border-style: dashed; background: transparent; cursor: default; color: var(--muted);
+    align-items: center; justify-content: center; font-size: 12px; }
+  .cell.set { border-color: #9CC79C; }
+  .cell.held { border-color: #E2C98F; background: #FFFBF2; }
+  .cell.hit { outline: 3px solid #E0A400; outline-offset: 1px; }
+  .cell.dim { opacity: .35; }
+  .code { font-size: 10.5px; font-weight: 700; color: var(--muted); letter-spacing: .03em; }
+  .ph { width: 100%; height: 44px; border-radius: 5px; object-fit: cover; background: #EFE9E1; }
+  .dots { display: flex; gap: 3px; height: 44px; align-items: center; flex-wrap: wrap; }
+  .dot { width: 16px; height: 16px; border-radius: 50%; border: 1px solid rgba(0,0,0,.15); }
+  .nm { font-weight: 700; font-size: 12.5px; line-height: 1.2; }
+  .who { font-size: 11px; color: var(--muted); line-height: 1.2; }
+  .chip { position: absolute; top: 5px; right: 5px; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 9px; }
+  .chip.todo { background: #EFE9E1; color: var(--muted); }
+  .chip.set { background: var(--done-bg); color: var(--done-text); }
+  .chip.held { background: var(--warn-bg); color: var(--warn-text); }
+  .prog { font-size: 11px; font-weight: 600; }
+  .prog.full { color: var(--done-text); }
+
+  .grp { background: white; border: 1px solid var(--rule); border-radius: 9px; margin-bottom: 10px; overflow: hidden; }
+  .grp h4 { margin: 0; padding: 8px 12px; background: #F4EFE8; font-size: 14px; display: flex; justify-content: space-between; }
+  .ln { display: flex; gap: 10px; align-items: center; padding: 9px 12px; border-top: 1px solid #EFE8DF; }
+  .ln .main { flex: 1; min-width: 0; }
+  .ln .dn { font-weight: 700; }
+  .ln .sub { font-size: 12px; color: var(--muted); }
+  .ln.donel { background: #F6FAF6; }
+  .ln.donel .dn { color: var(--done-text); }
+  .to { font-weight: 700; color: var(--teal); white-space: nowrap; font-size: 15px; }
+  .btn { font: inherit; font-weight: 600; font-size: 14px; padding: 10px 14px; border-radius: 8px; border: 1.5px solid var(--teal);
+    background: var(--teal); color: white; cursor: pointer; white-space: nowrap; }
+  .btn.ghost { background: white; color: var(--teal); }
+  .btn.warn { background: white; color: var(--bad); border-color: #D9B3AA; }
+  .btn.armed { background: var(--bad); color: white; border-color: var(--bad); }
+  .btn.sm { padding: 6px 10px; font-size: 13px; }
+
+  .sheet-bg { position: fixed; inset: 0; background: rgba(40,30,20,.35); display: none; z-index: 20; }
+  .sheet { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100%); background: var(--paper); z-index: 21;
+    box-shadow: -6px 0 24px rgba(0,0,0,.18); overflow-y: auto; padding: 14px; display: none; }
+  .sheet.open, .sheet-bg.open { display: block; }
+  .sh-top { display: flex; gap: 12px; align-items: flex-start; }
+  .sh-top img { width: 110px; height: 80px; object-fit: cover; border-radius: 7px; background: #EFE9E1; }
+  .sh-code { font-size: 22px; font-weight: 800; color: var(--teal); }
+  .sh-nm { font-size: 17px; font-weight: 700; }
+  .need { display: flex; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid #EFE8DF; }
+  .need .k { width: 58px; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); }
+  .need .w { font-size: 12.5px; }
+  .st-here { color: var(--done-text); font-weight: 700; }
+  .st-todo { color: var(--bad); font-weight: 700; }
+  .st-elsewhere { color: var(--blue); font-weight: 700; }
+  .st-shared { color: var(--muted); font-weight: 600; }
+  .row-btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+  select.mv { font: inherit; padding: 9px; border-radius: 8px; border: 1.5px solid var(--rule); }
+  .note { font-size: 12.5px; color: var(--muted); margin: 8px 0; }
+  .empty-state { text-align: center; color: var(--muted); padding: 30px 10px; }
+  .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #2F2A25; color: white; padding: 10px 16px;
+    border-radius: 8px; font-size: 13.5px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 30; max-width: 90%; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="title">Prep Bins</div>
+  <div class="sum" id="sum">Loading…</div>
+</div>
+<div class="tabs">
+  <button class="tab on" data-t="bins" onclick="setTab('bins')">Bins <span class="n" id="nBins">0</span></button>
+  <button class="tab" data-t="jars" onclick="setTab('jars')">Pull jars <span class="n" id="nJars">0</span></button>
+  <button class="tab" data-t="powders" onclick="setTab('powders')">Pull powders <span class="n" id="nPow">0</span></button>
+</div>
+<input class="search" id="q" placeholder="Find a colourway, order, customer or dye…" oninput="render()" autocomplete="off">
+<div id="main"><div class="empty-state">Loading…</div></div>
+
+<div class="sheet-bg" id="bg" onclick="closeSheet()"></div>
+<div class="sheet" id="sheet"></div>
+<div class="toast" id="toast"></div>
+
+<script>
+let S = null, L = null, TAB = 'bins', OPEN = null, ARM = null, BUSY = false;
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function toast(m) { const t = document.getElementById('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2800); }
+function setTab(t) { TAB = t; document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.t === t)); render(); }
+
+async function load(quiet) {
+  if (BUSY) return;
+  try {
+    S = await PrepBins.load(grist.docApi);
+    L = PrepBins.layout(S);
+  } catch (e) {
+    document.getElementById('main').innerHTML = `<div class="empty-state">Can't read the prep bins: ${esc(e.message || e)}</div>`;
+    return;
+  }
+  render();
+  if (OPEN) openSheet(OPEN, true);
+  if (!quiet) document.getElementById('q').focus({ preventScroll: true });
+}
+
+async function apply(actions, msg) {
+  if (!actions.length) return;
+  BUSY = true;
+  try { await grist.docApi.applyUserActions(actions); if (msg) toast(msg); }
+  catch (e) { toast('Not saved: ' + (e.message || e)); }
+  finally { BUSY = false; }
+  await load(true);
+}
+
+/* ── helpers ─────────────────────────────────────────────────────────── */
+const today = () => PrepBins.todaySec();
+function whoFor(b) {
+  const seen = new Set(), out = [];
+  (b.lines || []).forEach(id => {
+    const li = S.lineInfo[id]; if (!li) return;
+    const k = (li.cust || li.custName) + ' ' + li.order;
+    if (!seen.has(k)) { seen.add(k); out.push(k.trim()); }
+  });
+  return out;
+}
+function binState(b) {
+  if (b.planDate && b.planDate < today()) return 'held';
+  return b.state === 'Prepped' ? 'set' : 'todo';
+}
+function ownedProgress(b) {
+  const needs = L.perBin[b.id] || [];
+  const mine = needs.filter(n => n.c.placed ? n.c.placed.bin === b : n.c.owner === b);
+  const inn = mine.filter(n => n.c.placed && n.c.placed.bin === b).length;
+  return { inn, total: mine.length, sharedIn: needs.length - mine.length };
+}
+function dyeDots(b) {
+  return (L.perBin[b.id] || []).slice(0, 8).map(n => {
+    const d = S.dyes[n.dyeId] || {};
+    return `<span class="dot" title="${esc(d.name)}" style="background:${esc(d.hex || '#ccc')}"></span>`;
+  }).join('');
+}
+function matches(b, q) {
+  if (!q) return false;
+  const r = S.recipes[b.recipeId] || {};
+  const hay = [r.name, r.sku, b.bin, ...whoFor(b), ...(L.perBin[b.id] || []).map(n => (S.dyes[n.dyeId] || {}).name)]
+    .join(' ').toLowerCase();
+  return q.split(/\s+/).every(w => hay.includes(w));
+}
+
+/* ── render ──────────────────────────────────────────────────────────── */
+function render() {
+  if (!S) return;
+  const q = document.getElementById('q').value.trim().toLowerCase();
+  const act = S.active;
+  const set = act.filter(b => b.state === 'Prepped').length;
+  const jars = Object.values(L.containers).filter(c => c.kind === 'Jar');
+  const pows = Object.values(L.containers).filter(c => c.kind === 'Powder');
+  const left = c => !c.placed;
+  document.getElementById('sum').textContent =
+    `${act.length} pots in bins · ${set} set up · ${jars.filter(left).length} jars and ${pows.filter(left).length} powders still to put in`;
+  document.getElementById('nBins').textContent = act.length;
+  document.getElementById('nJars').textContent = jars.filter(left).length;
+  document.getElementById('nPow').textContent = pows.filter(left).length;
+
+  if (TAB === 'bins') renderBins(q);
+  else renderPull(TAB === 'jars' ? 'Jar' : 'Powder', q);
+}
+
+function cellHtml(code, q) {
+  const b = S.byCode[code];
+  if (!b) return `<div class="cell empty">${esc(code.replace(/ (front|back)$/, ''))}<br>empty</div>`;
+  const r = S.recipes[b.recipeId] || {};
+  const st = binState(b), p = ownedProgress(b);
+  const hit = q && matches(b, q);
+  const label = { todo: 'to set up', set: 'set up', held: 'held over' }[st];
+  return `<div class="cell ${st === 'set' ? 'set' : st === 'held' ? 'held' : ''} ${hit ? 'hit' : q ? 'dim' : ''}" onclick="openSheet(${b.id})">
+    <span class="chip ${st}">${label}</span>
+    <div class="code">${esc(code.replace(/ (front|back)$/, ''))}</div>
+    ${r.photo ? `<img class="ph" src="${esc(r.photo)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="dots" style="display:none">${dyeDots(b)}</div>` : `<div class="dots">${dyeDots(b)}</div>`}
+    <div class="nm">${esc(r.name || 'Recipe #' + b.recipeId)}</div>
+    <div class="who">${esc(whoFor(b).join(' · '))}${b.spools ? ` · ${b.spools} sp` : ''}</div>
+    <div class="prog ${p.total && p.inn === p.total ? 'full' : ''}">${p.total ? `${p.inn}/${p.total} in` : (p.sharedIn ? '' : 'no dyes')}${p.sharedIn ? `${p.total ? ' · ' : ''}${p.sharedIn} in another bin` : ''}</div>
+  </div>`;
+}
+
+function renderBins(q) {
+  const side = s => {
+    let h = `<div class="side"><h3>${s === 'front' ? 'Front bins' : 'Back bins'}</h3><div class="rack">`;
+    'ABC'.split('').forEach(r => {
+      h += `<div class="rowlbl">${r}</div>`;
+      for (let c = 1; c <= 4; c++) h += cellHtml(`P-${r}${c} ${s}`, q);
+    });
+    return h + '</div></div>';
+  };
+  let hits = '';
+  if (q) {
+    const hb = S.active.filter(b => matches(b, q));
+    hits = `<div class="hits">${hb.length ? hb.map(b => `<b>${esc(b.bin || 'no bin')}</b> ${esc((S.recipes[b.recipeId] || {}).name || '')}`).join(' &nbsp;·&nbsp; ') : 'Nothing in the bins matches.'}</div>`;
+  }
+  const noBin = S.active.filter(b => !b.bin);
+  const extra = noBin.length ? `<div class="note">${noBin.length} pot${noBin.length === 1 ? '' : 's'} with no bin (station full): ${noBin.map(b => esc((S.recipes[b.recipeId] || {}).name)).join(', ')}. Free a bin, then use "Move to" on them.</div>` : '';
+  document.getElementById('main').innerHTML = hits + `<div class="sides">${side('front')}${side('back')}</div>` + extra +
+    (S.active.length ? '' : `<div class="empty-state">No pots in the bins. Save a plan in Set Workday and they appear here.</div>`);
+}
+
+function renderPull(kind, q) {
+  const list = Object.values(L.containers).filter(c => c.kind === kind && (!q || matchC(c, q)));
+  if (!list.length) { document.getElementById('main').innerHTML = `<div class="empty-state">${q ? 'Nothing matches.' : 'Nothing to pull.'}</div>`; return; }
+  const groups = new Map();
+  list.forEach(c => {
+    const d = S.dyes[c.dyeId] || {};
+    let key, title, order;
+    if (kind === 'Jar') {
+      const bin = ((S.jars[c.dyeId] || {}).bin || '').toUpperCase();
+      key = bin || 'zz'; title = bin ? 'Shelf bin ' + bin : 'No shelf bin recorded'; order = bin || 'ZZZ';
+    } else {
+      const bx = window.PowderBoxes ? PowderBoxes.powderBox(d.name, d.brand) : null;
+      key = bx ? 'b' + bx.num : 'zz'; title = bx ? `Box ${bx.num} — ${bx.label}` : 'No box'; order = bx ? String(bx.num).padStart(3, '0') : 'ZZZ';
+    }
+    if (!groups.has(key)) groups.set(key, { title, order, lines: [] });
+    groups.get(key).lines.push(c);
+  });
+  const html = [...groups.values()].sort((a, b) => a.order.localeCompare(b.order)).map(g => {
+    g.lines.sort((a, b) => (!!a.placed - !!b.placed) || String((S.dyes[a.dyeId] || {}).name).localeCompare(String((S.dyes[b.dyeId] || {}).name)));
+    const todo = g.lines.filter(c => !c.placed).length;
+    return `<div class="grp"><h4><span>${esc(g.title)}</span><span style="color:var(--muted);font-weight:500">${todo ? todo + ' to place' : 'all placed ✓'}</span></h4>${g.lines.map(pullLine).join('')}</div>`;
+  }).join('');
+  document.getElementById('main').innerHTML = html;
+}
+function matchC(c, q) {
+  const d = S.dyes[c.dyeId] || {};
+  const hay = [d.name, d.brand, ...c.users.map(b => (S.recipes[b.recipeId] || {}).name + ' ' + b.bin)].join(' ').toLowerCase();
+  return q.split(/\s+/).every(w => hay.includes(w));
+}
+function pullLine(c) {
+  const d = S.dyes[c.dyeId] || {};
+  const owner = c.placed ? c.placed.bin : c.owner;
+  const others = c.users.filter(b => b !== owner);
+  const sub = [d.brand, c.why, others.length ? `then ${others.map(b => b.bin).join(', ')} — shared, one ${c.kind === 'Jar' ? 'jar' : 'tub'}` : '']
+    .filter(Boolean).join(' · ');
+  if (c.placed) return `<div class="ln donel"><div class="main"><div class="dn">✓ ${esc(d.name)}</div><div class="sub">${esc(sub)}</div></div>
+    <div class="to">in ${esc(owner.bin)}</div>
+    <button class="btn ghost sm" onclick="unplace(${c.placed.itemId})">Undo</button></div>`;
+  return `<div class="ln"><div class="main"><div class="dn">${esc(d.name)}</div><div class="sub">${esc(sub)}</div></div>
+    <div class="to">→ ${esc(owner.bin || 'no bin')}</div>
+    <button class="btn" onclick="place(${owner.id},${c.dyeId},'${c.kind}')">Put in</button></div>`;
+}
+
+/* ── bin sheet ───────────────────────────────────────────────────────── */
+function openSheet(id, keep) {
+  const b = S.byId[id];
+  if (!b || b.state === 'Done') { closeSheet(); return; }
+  OPEN = id; if (!keep) ARM = null;
+  const r = S.recipes[b.recipeId] || {};
+  const needs = (L.perBin[b.id] || []).map(n => ({ n, w: PrepBins.describe(S, n, b), d: S.dyes[n.dyeId] || {} }));
+  const rows = needs.map(({ n, w, d }) => {
+    let btn = '';
+    if (w.state === 'todo') btn = `<button class="btn sm" onclick="place(${b.id},${n.dyeId},'${n.kind}')">Put in</button>`;
+    else if (w.state === 'here') btn = `<button class="btn ghost sm" onclick="unplace(${n.c.placed.itemId})">Undo</button>`;
+    else if (w.state === 'elsewhere') btn = `<button class="btn ghost sm" onclick="moveItem(${n.c.placed.itemId},${b.id})">Moved it here</button>`;
+    else btn = `<button class="btn ghost sm" onclick="place(${b.id},${n.dyeId},'${n.kind}')">Put here instead</button>`;
+    return `<div class="need"><div class="k">${n.kind === 'Jar' ? 'jar' : 'powder'}</div>
+      <div style="flex:1"><div><b>${esc(d.name)}</b> ${d.brand ? `<span style="color:var(--muted)">${esc(d.brand)}</span>` : ''}</div>
+      <div class="w"><span class="st-${w.state}">${esc(w.text)}</span>${w.state === 'elsewhere' || w.state === 'shared' ? ` · home: ${esc(w.home)}` : ''}${n.why ? ` · ${esc(n.why)}` : ''}</div></div>${btn}</div>`;
+  }).join('');
+  const free = PrepBins.ORDER.filter(c => !S.byCode[c]);
+  const st = binState(b);
+  document.getElementById('sheet').innerHTML = `
+    <div style="display:flex;justify-content:flex-end"><button class="btn ghost sm" onclick="closeSheet()">Close ✕</button></div>
+    <div class="sh-top">${r.photo ? `<img src="${esc(r.photo)}" alt="" onerror="this.remove()">` : ''}
+      <div><div class="sh-code">${esc(b.bin || 'No bin')}</div><div class="sh-nm">${esc(r.name || '')}</div>
+      <div class="note" style="margin:2px 0">${esc(whoFor(b).join(' · '))}${b.spools ? ` · ${b.spools} spools` : ''}
+        ${st === 'held' ? ' · <b style="color:var(--warn-text)">held over from an earlier day</b>' : ''}</div></div></div>
+    <div class="note">Tick each jar and powder as it goes into this bin. A shared one sits in one bin only — the line says where.</div>
+    ${rows || '<div class="note">No dyes recorded for this recipe.</div>'}
+    <div class="row-btns">
+      ${b.state === 'Prepped'
+        ? `<button class="btn ghost" onclick="setState(${b.id},'Planned')">Not set up yet</button>`
+        : `<button class="btn" onclick="setState(${b.id},'Prepped')">✓ Bin set up</button>`}
+      <select class="mv" onchange="moveBin(${b.id}, this.value)"><option value="">Move to…</option>${free.map(c => `<option>${esc(c)}</option>`).join('')}</select>
+    </div>
+    <div class="row-btns">
+      <button class="btn ${ARM === 'done' ? 'armed' : 'warn'}" onclick="finish(${b.id})">${ARM === 'done' ? 'Tap again — pots done, free bin' : 'All pots done · free bin'}</button>
+      <button class="btn ${ARM === 'rm' ? 'armed' : 'warn'}" onclick="removeBin(${b.id})">${ARM === 'rm' ? 'Tap again — take out of bins' : 'Take out of bins'}</button>
+    </div>
+    <div class="note">"All pots done" passes any shared jar or powder on to the next bin that needs it. "Take out of bins" is for a pot that isn't happening — put its dyes back.</div>`;
+  document.getElementById('sheet').classList.add('open');
+  document.getElementById('bg').classList.add('open');
+}
+function closeSheet() { OPEN = null; ARM = null; document.getElementById('sheet').classList.remove('open'); document.getElementById('bg').classList.remove('open'); }
+function arm(kind, id) {
+  if (ARM === kind) return true;
+  ARM = kind; openSheet(id, true);
+  setTimeout(() => { if (ARM === kind) { ARM = null; if (OPEN === id) openSheet(id, true); } }, 4000);
+  return false;
+}
+
+/* ── actions ─────────────────────────────────────────────────────────── */
+function place(binId, dyeId, kind) {
+  const b = S.byId[binId], d = S.dyes[dyeId] || {};
+  apply([PrepBins.placeAction(binId, dyeId, kind)], `${d.name} → ${b ? b.bin : 'bin'}`);
+}
+function unplace(itemId) { apply([['RemoveRecord', 'Prep_Bin_Items', itemId]], 'Undone'); }
+function moveItem(itemId, binId) { apply([['UpdateRecord', 'Prep_Bin_Items', itemId, { Prep_Bin: binId, Placed_At: PrepBins.nowSec() }]], 'Moved'); }
+function setState(id, st) {
+  apply([['UpdateRecord', 'Prep_Bins', id, st === 'Prepped' ? { State: 'Prepped', Prepped_At: PrepBins.nowSec() } : { State: 'Planned' }]],
+    st === 'Prepped' ? 'Bin set up ✓' : 'Marked not set up');
+}
+function moveBin(id, code) {
+  if (!code) return;
+  if (S.byCode[code]) { toast(code + ' is taken'); return; }
+  apply([['UpdateRecord', 'Prep_Bins', id, { Bin: code }]], 'Moved to ' + code);
+}
+function finish(id) {
+  if (!arm('done', id)) return;
+  const r = PrepBins.finishActions(S, id);
+  const bits = r.moved.map(m => `${(S.dyes[m.it.dyeId] || {}).name} → ${m.to.bin}`);
+  if (r.back.length) bits.push(`${r.back.length} back to the shelf`);
+  closeSheet();
+  apply(r.actions, 'Bin freed' + (bits.length ? ' · ' + bits.join(' · ') : ''));
+}
+function removeBin(id) {
+  if (!arm('rm', id)) return;
+  const acts = S.items.filter(it => it.binRowId === id).map(it => ['RemoveRecord', 'Prep_Bin_Items', it.id]);
+  acts.push(['RemoveRecord', 'Prep_Bins', id]);
+  closeSheet();
+  apply(acts, 'Taken out of the bins');
+}
+
+grist.ready({ requiredAccess: 'full' });
+grist.onRecords(() => load(true));
+load();
+setInterval(() => { if (!document.hidden && !BUSY) load(true); }, 20000);
+</script>
+</body>
+</html>

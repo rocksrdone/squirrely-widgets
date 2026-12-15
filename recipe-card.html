@@ -9,6 +9,8 @@
 <script src="settings.js"></script>
 <script src="dye-mix.js"></script>
 <script src="stock-ops.js?v=20261203b"></script>
+<script src="powder-boxes.js?v=20261203"></script>
+<script src="prep-bins.js?v=20261215"></script>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Inter:wght@300;400;500;600&display=swap');
 
@@ -1504,6 +1506,31 @@ function stashPanelHtml() {
     </div>`;
 }
 
+/* Prep bin for this recipe and where each of its dyes is right now — for
+   remaking a dye mid-run without hunting: a jar or powder tub sits in ONE bin,
+   often an earlier pot's. Read from Prep_Bins / Prep_Bin_Items (live). */
+let prepBinHtml = '';
+async function loadPrepBinBox(recipeId, gen) {
+  prepBinHtml = '';
+  if (!window.PrepBins) return;
+  let info = null;
+  try { info = PrepBins.forRecipe(await PrepBins.load(grist.docApi, { mix: currentMix }), recipeId); } catch (e) { return; }
+  if (gen !== loadGeneration || !info) { if (gen === loadGeneration) renderLeft(); return; }
+  const tone = { here: '#27500A', todo: '#8B3A2A', elsewhere: '#1F5F8B', shared: '#6B5E52' };
+  const rows = info.needs.map(n => {
+    const d = n.dye || {}, w = n.where;
+    return `<div style="display:flex;gap:6px;align-items:baseline;font-size:11.5px;line-height:1.5">
+      <span style="min-width:52px;font-weight:600;color:#8B7D72">${n.kind === 'Jar' ? 'jar' : 'powder'}</span>
+      <span style="flex:1">${esc(d.name || '?')}${d.brand ? ` <span style="color:#8B7D72">${esc(d.brand)}</span>` : ''}</span>
+      <span style="color:${tone[w.state] || '#333'};font-weight:600">${esc(w.text)}</span></div>`;
+  }).join('');
+  prepBinHtml = `<div style="margin-top:8px;padding:8px 10px;border:1px solid #BFD8D1;background:#EEF4F2;border-radius:7px;max-width:460px">
+    <div style="font-size:12px;margin-bottom:4px">📦 Prep bin <b>${esc(info.bin.bin || 'none')}</b>
+      <span style="color:#6B5E52">· ${esc(info.bin.state === 'Prepped' ? 'set up' : info.bin.state === 'Planned' ? 'not set up yet' : info.bin.state)}</span></div>
+    ${rows || '<div style="font-size:11.5px;color:#6B5E52">No dyes recorded for this recipe.</div>'}</div>`;
+  renderLeft();
+}
+
 function renderLeft() {
   const r = currentRecipe;
   const comps = [...currentComponents].sort((a,b) => (a.Step_Number||99) - (b.Step_Number||99));
@@ -1584,6 +1611,7 @@ function renderLeft() {
             ${currentSpoolStats.perOrder.map(o => `<div>${esc(o.customerName)} — ${o.qty} spools</div>`).join('')}
           </div>
         ` : ''}
+        ${prepBinHtml}
         ${createdLine(r.Created_Date)}
         ${currentShopifyUrl ? `<div style="margin-top:4px;"><a href="${currentShopifyUrl}" target="_blank" style="font-size:11px;color:var(--teal);text-decoration:none;font-weight:600;">🛍️ View on Shopify ↗</a></div>` : ''}
       </div>
@@ -2635,6 +2663,7 @@ function eVariantNotice(record, components) {
 
 grist.onRecord(async (record) => {
   const myGeneration = ++loadGeneration;
+  prepBinHtml = '';
   await SSSettings.load();
 
   if (!record || !rowField(record, ['Recipe_Name'])) {
@@ -2911,6 +2940,7 @@ grist.onRecord(async (record) => {
     // the last recipe's snapshot: a bin code is only useful if it is current, and
     // a stale one walks someone to the wrong drawer.
     if (stashOpen) loadStash();
+    loadPrepBinBox(recipeRowId, myGeneration);
   } catch (e) {
     console.error('Rendering failed for recipe', recipeRowId, e);
     document.getElementById('leftPanel').innerHTML = `<div class="no-data">Something went wrong displaying this recipe — check the browser console for details.</div>`;

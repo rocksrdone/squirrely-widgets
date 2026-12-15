@@ -5,6 +5,7 @@
 <script src="settings.js"></script>
 <script src="dye-mix.js"></script>
 <script src="powder-boxes.js?v=20261203"></script>
+<script src="prep-bins.js?v=20261215"></script>
 <style>
 @page { size: Letter; margin: 0.25in; }
 * { box-sizing: border-box; }
@@ -558,6 +559,9 @@ async function load() {
     PULL = PULL_READY ? buildPullState(compT, dyeT, stkT, today) : null;
     // Custom mixes (Brand X): their formulas, so the pull lists each ingredient.
     PULL_MIX = PULL && window.DyeMix ? await DyeMix.load(grist.docApi) : null;
+    // Saved prep bins (Prep_Bins). A pot prints the bin it actually holds, so
+    // re-running Set Workday or reprinting never moves anything on paper.
+    PB_PD = window.PrepBins ? await PrepBins.load(grist.docApi, { mix: PULL_MIX }).catch(() => null) : null;
     if (!PULL) pullNote = compT || dyeT || stkT
       ? 'Dye pull sheet is off \u2014 one of Recipe_Dye_Components, Dyes or Dye_Stock could not be read.'
       : '';
@@ -1150,12 +1154,13 @@ function buildPullState(compT, dyeT, stkT, planDate) {
   }
 }
 
-let PULL_MIX = null;
+let PULL_MIX = null, PB_PD = null;
+function savedBin(rid) { const r = PB_PD && PB_PD.byRecipe[rid]; return r && r.bin ? r.bin : ''; }
 function buildPull(printable) {
   if (!PULL) return null;
   const active = printable.slice();
   active.forEach((b, i) => {
-    b.stage = prepCode(i) || null;
+    b.stage = savedBin(b.rid) || (PB_PD && PB_PD.active.length ? null : prepCode(i)) || null;
     b.yards = b.spools * yardsPerSpool(b.fiber);
     b.manifest = [];
     b.comps = PULL.compsByRecipe[b.rid] || [];
