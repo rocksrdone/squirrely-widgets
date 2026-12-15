@@ -20,6 +20,10 @@ body { margin: 0; font-family: Helvetica, Arial, sans-serif; color: #000; backgr
              color: #C9B8AE; margin-bottom: 4px; }
 .ctl input[type=number] { width: 6em; font-size: 16px; padding: 6px 8px; border: none; border-radius: 3px; }
 .ctl .checks { display: flex; gap: 16px; }
+.ctl .modes { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.ctl button.mode { background: transparent; color: #E8DFD6; border: 2px solid #8A7A70; font-weight: bold; }
+.ctl button.mode.on { background: #fff; color: #2B231F; border-color: #fff; }
+.summary .lotpick td { padding: 3px 8px 3px 0; }
 .ctl .checks span { font-size: 13px; }
 .ctl button { font-size: 15px; font-weight: bold; padding: 9px 20px; border: none; border-radius: 3px;
               background: #B85042; color: #fff; cursor: pointer; }
@@ -274,9 +278,31 @@ body { margin: 0; font-family: Helvetica, Arial, sans-serif; color: #000; backgr
 </style></head><body>
 
 <div class="ctl noprint">
+  <div class="modes">
+    <button id="mBefore" class="mode on" onclick="setMode('before')">Before dyeing &mdash; tags &amp; pull sheets</button>
+    <button id="mAfter" class="mode" onclick="setMode('after')">After dyeing &mdash; a sheet per order</button>
+  </div>
+  <div id="ctlAfter" style="display:none">
+  <h1>Print order sheets for what was dyed</h1>
+  <p>One sheet for <b>every order</b> each dyed lot covers, with the real spool count and lot number, so
+     the thread can be wound and bagged straight into each order's bag. Plus one <b>back stock</b> sheet per lot
+     for whatever is left over &mdash; its own bag, into the back stock bin printed on it.<br>
+     Tick off lots you don't want. Log the pots first (Batch Assignment) &mdash; only logged lots appear.</p>
+  <div class="row">
+    <div><label>Lots dyed on</label><input type="date" id="aDate" onchange="buildAfter();render()"></div>
+    <div class="checks">
+      <span><input type="checkbox" id="aStock" checked onchange="render()"> back stock sheets</span>
+    </div>
+    <div><label>spare sheets</label><input type="number" id="aSpare" value="1" min="0" max="12" onchange="render()"></div>
+    <div><button onclick="window.print()">Print</button></div>
+    <div><button class="sec" onclick="load()">Reload</button></div>
+  </div>
+  </div>
+  <div id="ctlBefore">
   <h1>Print today's tags &amp; sheets</h1>
-  <p>Pulls today's Day&nbsp;Plan and prefills a kettle tag and a bag sheet for each batch, in plan order.
+  <p>Pulls today's Day&nbsp;Plan and prefills a kettle tag for each batch, in plan order.
      Bin and lot number stay blank &mdash; neither exists yet at the pot.<br>
+     Order sheets now print <b>after dyeing</b> (button above), from what was actually dyed. Tick <b>bag sheets</b> here only if you want the old morning version.<br>
      The dye pull sheet prints <b>last</b>, on its own pages &mdash; take it off the stack before you cut.<br>
      With no plan loaded it still prints blanks: set <b>Blank tags</b> and <b>Outer labels</b> and leave the rest off.</p>
   <div class="row">
@@ -285,13 +311,14 @@ body { margin: 0; font-family: Helvetica, Arial, sans-serif; color: #000; backgr
     <div><label>Outer labels</label><input type="number" id="outer" value="0" min="0" max="200"></div>
     <div class="checks">
       <span><input type="checkbox" id="wTags" checked> kettle tags</span>
-      <span><input type="checkbox" id="wSheets" checked> bag sheets</span>
+      <span><input type="checkbox" id="wSheets"> bag sheets (morning)</span>
       <span><input type="checkbox" id="wSkip" checked> skip batches needing no dye</span>
       <span><input type="checkbox" id="wPull" checked> dye pull sheet</span>
     </div>
     <div><label>spare sheets</label><input type="number" id="spareSheets" value="2" min="0" max="12" onchange="render()"></div>
     <div><button onclick="window.print()">Print</button></div>
     <div><button class="sec" onclick="load()">Reload plan</button></div>
+  </div>
   </div>
 </div>
 <div class="ruler noprint"><span class="ruler-bar"></span>This bar must measure exactly 1 inch on the printout
@@ -385,6 +412,133 @@ function impose(total, perPage) {
   return pages;
 }
 
+/* ══ After dyeing: one sheet per order a dyed lot covers ═════════════════
+   The morning tag is the plan; these sheets are what actually happened. Each
+   logged lot gets one sheet per order it was allocated to (real spool count,
+   real lot number, order bin, label instructions) and one back stock sheet for
+   whatever is left — that bag goes into the back stock bin printed on it. The
+   winder bags straight onto these, so labelling and boxing just follow paper. */
+let MODE = 'before', AFTER_SRC = null, AFTER = [], AFTER_OFF = new Set();
+function setMode(m) {
+  MODE = m;
+  document.getElementById('mBefore').classList.toggle('on', m === 'before');
+  document.getElementById('mAfter').classList.toggle('on', m === 'after');
+  document.getElementById('ctlBefore').style.display = m === 'before' ? '' : 'none';
+  document.getElementById('ctlAfter').style.display = m === 'after' ? '' : 'none';
+  render();
+}
+function ymdOf(sec, utc) {
+  const d = new Date(sec * 1000);
+  const y = utc ? d.getUTCFullYear() : d.getFullYear(), mo = (utc ? d.getUTCMonth() : d.getMonth()) + 1, da = utc ? d.getUTCDate() : d.getDate();
+  return `${y}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+}
+function buildAfter() {
+  AFTER = [];
+  const A = AFTER_SRC; if (!A) return;
+  const inp = document.getElementById('aDate');
+  if (!inp.value) inp.value = ymdOf(Date.now() / 1000, false);
+  const day = inp.value;
+  const { lotT, allocT, wolT, LOT, ALC, WOL } = A;
+  const cNum = findColumn(lotT, ['Lot_Number']), cDate = findColumn(lotT, ['Date_Dyed']);
+  const cDraft = findColumn(lotT, ['Draft_Code']), cFib = findColumn(lotT, ['Fiber']);
+  const cBin = findColumn(lotT, ['Storage_Bin']), cHank = findColumn(lotT, ['Hank_Est_Spools']);
+  const lineWo = {};
+  (wolT.id || []).forEach((id, i) => { lineWo[id] = getRefId(columnAsArray(wolT, WOL.workOrder)[i]); });
+  /* Lots aren't allocated until they're wound, so straight after dyeing the
+     split is PLANNED here: the colourway's open order lines, soonest due first,
+     each taken whole from one lot (one dye lot per line, as everywhere else).
+     Anything already wound and allocated counts as it really is. */
+  const open = {};
+  Object.keys(A.demand || {}).forEach(rid => {
+    open[rid] = A.demand[rid].map(o => ({ ...o, left: o.qty })).sort((a, b) => (a.due || 0) - (b.due || 0));
+  });
+  const allocs = {};
+  (allocT.id || []).forEach((id, i) => {
+    const l = getRefId(columnAsArray(allocT, ALC.lot)[i]); if (!l) return;
+    (allocs[l] = allocs[l] || []).push({ line: getRefId(columnAsArray(allocT, ALC.line)[i]), qty: Number(columnAsArray(allocT, ALC.qty)[i]) || 0 });
+  });
+  (lotT.id || []).forEach((id, i) => {
+    const dd = Number(cDate ? columnAsArray(lotT, cDate)[i] : 0);
+    if (!dd || (ymdOf(dd, true) !== day && ymdOf(dd, false) !== day)) return;
+    const rid = getRefId(columnAsArray(lotT, LOT.recipe)[i]);
+    const made = Number(columnAsArray(lotT, LOT.made)[i]) || 0;
+    const broken = LOT.broken ? Number(columnAsArray(lotT, LOT.broken)[i]) || 0 : 0;
+    const hank = cHank ? Number(columnAsArray(lotT, cHank)[i]) || 0 : 0;
+    const byWo = {};
+    (allocs[id] || []).forEach(a => {
+      const wo = a.line ? lineWo[a.line] : null; if (!wo) return;
+      const info = A.woInfo[wo] || {};
+      const o = byWo[wo] = byWo[wo] || { customer: info.customer || '(no name)', code: info.code || '', custId: info.custId || null,
+        wantsPhotos: info.wantsPhotos, number: info.number || '', due: info.due || 0, qty: 0 };
+      o.qty += a.qty;
+    });
+    let avail = made + hank - broken - Object.values(byWo).reduce((t, o) => t + o.qty, 0);
+    (open[rid] || []).forEach(o => {
+      if (o.left <= 0 || o.left > avail) return;
+      const k = 'p:' + o.customer + '|' + o.number;
+      const t = byWo[k] = byWo[k] || { ...o, qty: 0, planned: true };
+      t.qty += o.left; avail -= o.left; o.left = 0;
+    });
+    const orders = Object.values(byWo).filter(o => o.qty > 0).sort((a, b) => (a.due || 0) - (b.due || 0));
+    const taken = orders.reduce((t, o) => t + o.qty, 0);
+    const lotNo = String(cNum ? columnAsArray(lotT, cNum)[i] || '' : '');
+    const binId = cBin ? getRefId(columnAsArray(lotT, cBin)[i]) : null;
+    let stockBin = binId ? (BIN_IDX.code[binId] || '') : '';
+    const spare = Math.max(0, made + hank - taken - broken);
+    const fiber = (cFib ? columnAsArray(lotT, cFib)[i] : '') || A.recFiber[rid] || '';
+    if (!stockBin && spare > 0) {
+      const a = assignBin(BIN_STATE, BIN_IDX, rid, fiber, spare);
+      stockBin = a.bin ? a.bin.code : '';
+    }
+    AFTER.push({
+      lotId: id, lot: lotNo, bagLabel: String(cDraft ? columnAsArray(lotT, cDraft)[i] || '' : '') || lotNo,
+      rid, colorway: A.recName[rid] || '', sku: A.recSku[rid] || '', fiber,
+      made, broken, orders, spare, stockBin, photo: !A.hasPhoto[rid], dyed: dd,
+    });
+  });
+  AFTER.sort((a, b) => a.dyed - b.dyed || String(a.lot).localeCompare(String(b.lot), undefined, { numeric: true }));
+  // Order lines for today's colourways that no single lot was big enough for.
+  const dyedR = new Set(AFTER.map(l => l.rid));
+  AFTER_SHORT = [];
+  dyedR.forEach(rid => (open[rid] || []).forEach(o => {
+    if (o.left > 0) AFTER_SHORT.push({ colorway: A.recName[rid] || '', who: (o.code || o.customer) + ' ' + o.number, qty: o.left });
+  }));
+}
+let AFTER_SHORT = [];
+function toggleLot(id, on) { if (on) AFTER_OFF.delete(id); else AFTER_OFF.add(id); render(); }
+function renderAfter() {
+  const lots = AFTER.filter(l => !AFTER_OFF.has(l.lotId));
+  const withStock = document.getElementById('aStock').checked;
+  const items = [];
+  lots.forEach(l => {
+    l.orders.forEach((o, i) => items.push({ kind: 'order', b: l, o, idx: i, total: l.orders.length }));
+    if (withStock && l.spare > 0) items.push({ kind: 'stock', b: l, spare: l.spare });
+  });
+  const nSpare = Math.max(0, Number(document.getElementById('aSpare').value) || 0);
+  for (let i = 0; i < nSpare; i++) items.push({ kind: 'spare' });
+  let html = '';
+  if (items.length) impose(items.length, SHEETS_PER_PAGE).forEach(p => {
+    html += '<div class="page">' + p.map(i => sheetFor(i === null ? null : items[i])).join('') + '</div>';
+  });
+  document.getElementById('out').innerHTML = html;
+  const nOrd = items.filter(x => x.kind === 'order').length, nStk = items.filter(x => x.kind === 'stock').length;
+  document.getElementById('summary').innerHTML = AFTER.length ? `
+    <table class="lotpick">${AFTER.map(l => `<tr>
+      <td><input type="checkbox" ${AFTER_OFF.has(l.lotId) ? '' : 'checked'} onchange="toggleLot(${l.lotId}, this.checked)"></td>
+      <td><strong>${esc(l.lot)}</strong></td><td>${esc(l.colorway)}</td><td class="muted">${esc(l.fiber)}</td>
+      <td><strong>${l.made}</strong> made</td>
+      <td class="muted">${l.orders.length ? l.orders.map(o => `${esc(o.code || o.customer)} ${esc(o.number)} &times;${o.qty}`).join(' &middot; ') : '<span class="warn">no open orders for it</span>'}</td>
+      <td class="muted">${l.spare ? `${l.spare} back stock${l.stockBin ? ' &rarr; ' + esc(l.stockBin) : ''}` : ''}${l.broken ? ` &middot; ${l.broken} broken` : ''}</td>
+    </tr>`).join('')}</table>
+    <div class="muted" style="margin-top:8px">${nOrd} order sheet${nOrd === 1 ? '' : 's'}${nStk ? ` + ${nStk} back stock` : ''}${nSpare ? ` + ${nSpare} spare` : ''}, ${SHEETS_PER_PAGE} to a page.
+      Orders are matched to each lot soonest-due first, a whole order line from one lot; a line too big for a lot waits for the next one.
+      A lot that covers no open order only gets a back stock sheet.</div>
+    ${AFTER_SHORT.length ? `<div class="muted" style="margin-top:6px"><span class="warn">Not covered by any one lot today:</span>
+      ${AFTER_SHORT.map(x => `${esc(x.colorway)} &mdash; ${esc(x.who)} &times;${x.qty}`).join(' &middot; ')}.
+      Those lots' spools print as back stock; dye a bigger pot, or decide at the winding bench.</div>` : ''}`
+    : `<span class="warn">No lots logged as dyed on ${esc(document.getElementById('aDate').value)}.</span> Log the pots in Batch Assignment, then Reload.`;
+}
+
 /* ── load from Grist ──────────────────────────────────────────────────── */
 async function load() {
   await SSSettings.load();
@@ -431,6 +585,7 @@ async function load() {
       const lid = getRefId(columnAsArray(allocT, ALC.lot)[i]);
       if (lid) allocByLot[lid] = (allocByLot[lid] || 0) + (Number(columnAsArray(allocT, ALC.qty)[i]) || 0);
     });
+    AFTER_SRC = { lotT, allocT, wolT, LOT, ALC, WOL, woInfoRef: null, recT, REC };
     BIN_IDX = buildBinIndex(binsT, (t, c) => findColumn(t, c));
     BIN_STATE = buildBinState(lotT, LOTB, allocByLot, BIN_IDX.code);
     Object.keys(BIN_FOR_BATCH).forEach(k => delete BIN_FOR_BATCH[k]);
@@ -510,6 +665,8 @@ async function load() {
       });
     });
 
+    AFTER_SRC.woInfo = woInfo;
+
     // recipes with a standard photo on file
     const hasPhoto = {};
     if (phT) {
@@ -555,6 +712,11 @@ async function load() {
         photo: !hasPhoto[p.rid],
       };
     });
+
+    AFTER_SRC.hasPhoto = hasPhoto;
+    AFTER_SRC.demand = demand;
+    AFTER_SRC.recName = recName; AFTER_SRC.recSku = recSku; AFTER_SRC.recFiber = recFiber;
+    buildAfter();
 
     PULL = PULL_READY ? buildPullState(compT, dyeT, stkT, today) : null;
     // Custom mixes (Brand X): their formulas, so the pull lists each ingredient.
@@ -869,7 +1031,7 @@ function sheetShell(code, title, sub, ident, body) {
 // the colourway used to hold — still wanted, just not at heading size.
 function idFields(b, extra) {
   return `<div class="f"><div class="ln">${esc(b.sku || '')}</div><div class="cp">SKU</div></div>
-    <div class="f"><div class="ln"></div><div class="cp">lot number</div></div>
+    <div class="f"><div class="ln">${esc(b.lot || '')}</div><div class="cp">lot number</div></div>
     <div class="f s"><div class="ln">${esc(b.fiber)}</div><div class="cp">fiber</div></div>
     ${extra}`;
 }
@@ -887,7 +1049,7 @@ function orderBin(o) {
 
 function sheetOrder(b, n, o, idx, total) {
   const bin = orderBin(o);
-  return sheetShell(code(n),
+  return sheetShell(b.bagLabel || code(n),
     `<span class="ttl cw">${esc(b.colorway)}</span>`,
     total > 1 ? `one of ${total} orders from this lot` : '',
     idFields(b, `<div class="f s"><div class="ln">${o.qty}</div><div class="cp">spools for this order</div></div>`),
@@ -913,13 +1075,15 @@ function sheetOrder(b, n, o, idx, total) {
 }
 
 function sheetStock(b, n, spare) {
-  return sheetShell(code(n),
+  return sheetShell(b.bagLabel || code(n),
     `<span class="ttl cw">${esc(b.colorway)}</span>`,
-    'back stock &mdash; to the back stock rack, not an order bin',
+    'back stock &mdash; its own bag, into the back stock bin, not an order bin',
     idFields(b, `<div class="f s"><div class="ln">${spare}</div><div class="cp">spools to stock</div></div>`),
     `
      <div class="stock"><b>Back stock</b><div class="qb">${spare || ''}</div><em>recount first</em>
-       <div class="sep"></div><b>Bin</b><em>write the bin you used</em><u></u></div>
+       <div class="sep"></div><b>Bin</b>${b.stockBin
+         ? `<span style="font-size:22px;font-weight:bold;letter-spacing:1px;margin-left:6px">${esc(b.stockBin)}</span>`
+         : `<em>write the bin you used</em><u></u>`}</div>
      <div class="stock"><b><i></i>Limited Edition</b><em>why</em><u></u></div>
      <div class="nl"></div>
      <div class="ncap">notes</div>`);
@@ -1619,6 +1783,7 @@ function renderPull(printable, leadBreak) {
 
 /* ── render ───────────────────────────────────────────────────────────── */
 function render() {
+  if (MODE === 'after') { renderAfter(); return; }
   const start = Math.max(1, Number(document.getElementById('start').value) || 1001);
   const skip = document.getElementById('wSkip').checked;
 
