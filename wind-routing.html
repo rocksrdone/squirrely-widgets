@@ -749,6 +749,10 @@ function binHeadMatch(b) {
   const q = normalize(S.search || '');
   return !q || normalize(`${b.customerName} ${b.customerCode || ''} ${b.orderNumber} ${orderBinCode(b.customerCode, b.orderNumber)}`).includes(q);
 }
+function searchHidesPart(woId) {
+  const b = (S.bins || []).find(x => x.woId === woId);
+  return !!b && binItemsShown(b).length < b.itemList.length;
+}
 function binItemsShown(b) {
   if (binHeadMatch(b)) return b.itemList;
   const q = normalize(S.search || '');
@@ -777,6 +781,7 @@ function orderBinCode(customerCode, orderNumber) {
 }
 
 async function markSorted(woId, itemKey) {
+  if (itemKey == null && searchHidesPart(woId)) { showToast('Clear the search first — that button covers the whole order'); return; }
   const b = S.bins.find(x => x.woId === woId);
   if (!b || !S.cols.ALLOC.orderBin) return;
   const items = (itemKey ? b.itemList.filter(i => i.key === itemKey) : b.itemList)
@@ -1263,13 +1268,17 @@ function binsHtml(withTitle) {
             <div class="bin-meta">${esc(b.orderNumber || '')}${b.orderNumber ? ' &middot; ' : ''}${
               b.total} spool${b.total === 1 ? '' : 's'} still to label${b.hank ? ` &middot; ${b.hank} still in hank` : ''}${progress}</div>
           </div>
-          ${b.hank && b.itemList.filter(i => i.hankQty > 0).length > 1 ? `<button class="glove" onclick="markWound(${b.woId}, null)"
-                 title="Every colorway in hank on this order is wound now">All wound &#10003;</button>` : ''}
+          ${(() => {
+            /* The "All …" buttons act on the WHOLE order. While a colourway
+               search hides part of it, they're locked — otherwise one tap
+               would mark colourways nobody can see. */
+            const lock = hiddenN > 0;
+            const dis = lock ? ` disabled title="Clear the search (or search the customer) to use this — it would also mark the ${hiddenN} colourway${hiddenN === 1 ? '' : 's'} not shown"` : '';
+            return `${b.hank && b.itemList.filter(i => i.hankQty > 0).length > 1 ? `<button class="glove" ${lock ? dis : `onclick="markWound(${b.woId}, null)" title="Every colorway in hank on this order is wound now"`}>All wound &#10003;</button>` : ''}
           ${openItems > 1 ? (canSort && b.itemList.some(i => i.qty > 0 && i.sortedQty < i.qty)
-            ? `<button class="glove sort" onclick="markSorted(${b.woId}, null)"
-                 title="All remaining bagged colorways into ${esc(bin)}">All &rarr; ${esc(bin || 'bin')}</button>`
-            : `<button class="glove ghost" onclick="markPacked(${b.woId}, null)"
-                 title="Mark all ${openItems} remaining colorways labelled and boxed">All ${openItems} done</button>`) : ''}
+            ? `<button class="glove sort" ${lock ? dis : `onclick="markSorted(${b.woId}, null)" title="All remaining bagged colorways into ${esc(bin)}"`}>All &rarr; ${esc(bin || 'bin')}</button>`
+            : `<button class="glove ghost" ${lock ? dis : `onclick="markPacked(${b.woId}, null)" title="Mark all ${openItems} remaining colorways labelled and boxed"`}>All ${openItems} done</button>`) : ''}`;
+          })()}
         </div>
         ${S.photos ? SSPhotos.orderBanner(S.photos.order(b.woId)) : ''}
         <div class="bin-items">${rows}${hiddenN > 0 ? `<div class="bin-item" style="color:#8B7D72;font-size:12px;font-style:italic">+ ${hiddenN} other colourway${hiddenN === 1 ? '' : 's'} in this order — search the customer to see them all</div>` : ''}</div>
@@ -1414,6 +1423,7 @@ async function skipPhoto(lineId) {
    Spools_Made already counts these (the kettle wrote the dyed count and a
    put-away to an order does not lower it), so only the status changes. */
 async function markWound(woId, itemKey) {
+  if (itemKey == null && searchHidesPart(woId)) { showToast('Clear the search first — that button covers the whole order'); return; }
   const b = S.bins.find(x => x.woId === woId);
   if (!b) return;
   const items = (itemKey ? b.itemList.filter(i => i.key === itemKey) : b.itemList).filter(i => i.hankQty > 0);
@@ -1448,6 +1458,7 @@ async function markDry(lineId, ev) {
 
 /* itemKey null = everything still waiting in this order's bin. */
 async function markPacked(woId, itemKey) {
+  if (itemKey == null && searchHidesPart(woId)) { showToast('Clear the search first — that button covers the whole order'); return; }
   const b = S.bins.find(x => x.woId === woId);
   if (!b) return;
   const items = (itemKey ? b.itemList.filter(i => i.key === itemKey) : b.itemList)
