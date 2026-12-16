@@ -683,7 +683,7 @@ function onSearch(v) {
     const sec = (list, label, cls) => list.length
       ? `<div class="section-title ${cls}">${label}</div>${list.map(rowHtml).join('')}` : '';
     secEl.innerHTML = S.view === 'labels' ? ''
-      : sec(ready, 'Ready to wind', '') + sec(waiting, 'Made — still drying / short', 'muted');
+      : hankWindHtml() + sec(ready, 'Ready to wind', '') + sec(waiting, 'Made — still drying / short', 'muted');
   }
   const binEl = document.getElementById('binSections');
   if (binEl) binEl.innerHTML = S.view === 'wind' ? '' : binsHtml(S.view === 'all');
@@ -748,6 +748,27 @@ function binMatch(b) {
 function binHeadMatch(b) {
   const q = normalize(S.search || '');
   return !q || normalize(`${b.customerName} ${b.customerCode || ''} ${b.orderNumber} ${orderBinCode(b.customerCode, b.orderNumber)}`).includes(q);
+}
+/* Thread put away to an order as HANK (Lot Desk, "Unwound - Bagged") is
+   already the customer's but still has to be wound. That is winding, so it
+   lives on the Wind & bag tab; Label & box only shows it as "still in hank". */
+function hankWindHtml() {
+  const q = normalize(S.search || '');
+  const rows = [];
+  (S.bins || []).forEach(b => b.itemList.forEach(it => {
+    if (!(it.hankQty > 0)) return;
+    if (q && !normalize(`${it.name} ${b.customerName} ${b.customerCode || ''} ${b.orderNumber}`).includes(q)) return;
+    const bin = orderBinCode(b.customerCode, b.orderNumber);
+    rows.push(`<div class="bin-item">
+      <span class="bin-item-name">${esc(it.name)} <span class="bin-item-qty">&times;${it.hankQty}</span>
+        <span style="font-size:12px;color:#6B5E52"> ${esc(b.customerName)} ${esc(b.orderNumber)}${bin ? ' &middot; in ' + esc(bin) : ''}</span>
+        ${photoBadge(lineIdOfKey(it.key), true)}</span>
+      <span class="bin-btns"><button class="glove" onclick="markWound(${b.woId}, '${it.key}')"
+        title="These ${it.hankQty} are wound now — they move on to Label &amp; box">Wound &#10003;</button></span>
+    </div>`);
+  }));
+  return rows.length ? `<div class="section-title">In hank in the order bin &mdash; wind these, then tap Wound</div>
+    <div class="bin-card"><div class="bin-items">${rows.join('')}</div></div>` : '';
 }
 function searchHidesPart(woId) {
   const b = (S.bins || []).find(x => x.woId === woId);
@@ -1220,9 +1241,7 @@ function binsHtml(withTitle) {
     const rows = shownItems.map(it => {
       const hankRow = it.hankQty > 0 ? `<div class="bin-item">
            <span class="bin-item-name">${esc(it.name)} <span class="bin-item-qty">&times;${it.hankQty}</span>
-             <span style="font-size:11px;color:#B07D2A;font-weight:600"> in hank &mdash; wind first</span> ${photoBadge(lineIdOfKey(it.key), true)}</span>
-           <span class="bin-btns"><button class="glove" onclick="markWound(${b.woId}, '${it.key}')"
-             title="These ${it.hankQty} are wound now — move them on to labelling">Wound &#10003;</button></span>
+             <span style="font-size:11px;color:#B07D2A;font-weight:600"> still in hank &mdash; being wound on the Wind &amp; bag tab</span> ${photoBadge(lineIdOfKey(it.key), true)}</span>
          </div>` : '';
       if (it.qty === 0 && it.hankQty > 0) return hankRow;
       if (it.qty === 0) {
@@ -1274,8 +1293,7 @@ function binsHtml(withTitle) {
                would mark colourways nobody can see. */
             const lock = hiddenN > 0;
             const dis = lock ? ` disabled title="Clear the search (or search the customer) to use this — it would also mark the ${hiddenN} colourway${hiddenN === 1 ? '' : 's'} not shown"` : '';
-            return `${b.hank && b.itemList.filter(i => i.hankQty > 0).length > 1 ? `<button class="glove" ${lock ? dis : `onclick="markWound(${b.woId}, null)" title="Every colorway in hank on this order is wound now"`}>All wound &#10003;</button>` : ''}
-          ${openItems > 1 ? (canSort && b.itemList.some(i => i.qty > 0 && i.sortedQty < i.qty)
+            return `${openItems > 1 ? (canSort && b.itemList.some(i => i.qty > 0 && i.sortedQty < i.qty)
             ? `<button class="glove sort" ${lock ? dis : `onclick="markSorted(${b.woId}, null)" title="All remaining bagged colorways into ${esc(bin)}"`}>All &rarr; ${esc(bin || 'bin')}</button>`
             : `<button class="glove ghost" ${lock ? dis : `onclick="markPacked(${b.woId}, null)" title="Mark all ${openItems} remaining colorways labelled and boxed"`}>All ${openItems} done</button>`) : ''}`;
           })()}
@@ -1569,12 +1587,13 @@ function render() {
     ${showBins ? boxedHtml : ''}
     <div id="binSections">${binBlock}</div>
     <div id="lineSections">
+      ${showWind ? hankWindHtml() : ''}
       ${showWind ? section(ready, S.view === 'all' ? 'Step 1 — wind &amp; bag' : 'Ready to wind now', '') : ''}
       ${showWind ? section(waiting, 'Not windable yet — still drying or short', 'muted') : ''}
     </div>
     ${showBins && !binBlock && S.view === 'labels'
       ? `<div class="empty-state">Nothing waiting on labels.<br>Bagged spools land here after you wind them.</div>` : ''}
-    ${showWind && !ready.length && !waiting.length && S.view === 'wind'
+    ${showWind && !ready.length && !waiting.length && !hankWindHtml() && S.view === 'wind'
       ? `<div class="empty-state">Nothing ready to wind.<br>Lines appear once their thread is dry.</div>` : ''}
   `;
   if (S.selected != null) updateTally();
