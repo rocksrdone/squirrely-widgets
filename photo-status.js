@@ -142,8 +142,8 @@
   function lineBadge(L) {
     if (!L) return '';
     const m = {
-      needed:  ['#7A4A00', '#FFF3D6', '📷 photo: set best spool aside'],
-      command: ['#1F4E79', '#E3EEF9', '📷 1 spool at command'],
+      needed:  ['#7A4A00', '#FFF3D6', '📷 photo wanted'],
+      command: ['#1F4E79', '#E3EEF9', '📷 needs photo — spool at command'],
       done:    ['#2E5E1A', '#EAF3DE', '📷 photo done'],
       skip:    ['#6B5E52', '#F1EEEA', '📷 not needed'],
     }[L.state];
@@ -155,7 +155,7 @@
     const c = o.counts || {};
     if (!o.total) return { tone: 'done', text: 'Photos: nothing to photograph' };
     if (c.command) return { tone: 'wait', text: `📷 ${c.command} spool${c.command > 1 ? 's' : ''} at command for photos — wait for ${c.command > 1 ? 'them' : 'it'} before sealing` };
-    if (c.needed) return { tone: 'todo', text: `📷 Photos: ${c.done} of ${o.total} done — ${c.needed} colourway${c.needed > 1 ? 's' : ''} still need a spool set aside` };
+    if (c.needed) return { tone: 'todo', text: `📷 Photos: ${c.done} of ${o.total} done — ${c.needed} colourway${c.needed > 1 ? 's' : ''} still to pick a photo or mark Needs photo` };
     return { tone: 'done', text: `📷 Photos: all ${o.total} done` };
   }
   function orderBanner(o) {
