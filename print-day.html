@@ -289,13 +289,24 @@ body { margin: 0; font-family: Helvetica, Arial, sans-serif; color: #000; backgr
      for whatever is left over &mdash; its own bag, into the back stock bin printed on it.<br>
      Tick off lots you don't want. Log the pots first (Batch Assignment) &mdash; only logged lots appear.</p>
   <div class="row">
-    <div><label>Lots dyed on</label><input type="date" id="aDate" onchange="buildAfter();render()"></div>
+    <div><label>Which lots</label><select id="aWhich" onchange="afterWhich()">
+      <option value="date">Dyed on a day</option><option value="pick">Lots I pick (catch-up)</option></select></div>
+    <div id="aDateBox"><label>Lots dyed on</label><input type="date" id="aDate" onchange="buildAfter();render()"></div>
     <div class="checks">
       <span><input type="checkbox" id="aStock" checked onchange="render()"> back stock sheets</span>
     </div>
     <div><label>spare sheets</label><input type="number" id="aSpare" value="1" min="0" max="12" onchange="render()"></div>
     <div><button onclick="window.print()">Print</button></div>
     <div><button class="sec" onclick="load()">Reload</button></div>
+  </div>
+  <div id="aPickBox" style="display:none;margin-top:10px">
+    <div class="row" style="align-items:flex-end">
+      <div style="flex:1;min-width:260px"><label>Find a lot &mdash; lot number or colourway (it's on the bag or tag)</label>
+        <input type="text" id="aFind" placeholder="e.g. 261102-13 or Print o' the Wave" oninput="afterFind()" style="width:100%"></div>
+      <div><button class="sec" onclick="afterAddUnboxed()" title="Every lot that has wound spools not yet labelled and boxed">Add everything wound but not boxed</button></div>
+      <div><button class="sec" onclick="AFTER_PICK.clear();buildAfter();render();afterFind()">Clear picks</button></div>
+    </div>
+    <div id="aFound" style="margin-top:6px"></div>
   </div>
   </div>
   <div id="ctlBefore">
@@ -453,26 +464,35 @@ function buildAfter() {
     open[rid] = A.demand[rid].map(o => ({ ...o, left: o.qty })).sort((a, b) => (a.due || 0) - (b.due || 0));
   });
   const allocs = {};
+  const cAst = findColumn(allocT, ['Status']);
   (allocT.id || []).forEach((id, i) => {
     const l = getRefId(columnAsArray(allocT, ALC.lot)[i]); if (!l) return;
-    (allocs[l] = allocs[l] || []).push({ line: getRefId(columnAsArray(allocT, ALC.line)[i]), qty: Number(columnAsArray(allocT, ALC.qty)[i]) || 0 });
+    const st = cAst ? String(columnAsArray(allocT, cAst)[i] || '') : '';
+    (allocs[l] = allocs[l] || []).push({ line: getRefId(columnAsArray(allocT, ALC.line)[i]), qty: Number(columnAsArray(allocT, ALC.qty)[i]) || 0,
+      boxed: /pack|box|ship|done/i.test(st) });
   });
+  const pick = document.getElementById('aWhich').value === 'pick';
+  AFTER_ALLOCS = allocs;
   (lotT.id || []).forEach((id, i) => {
     const dd = Number(cDate ? columnAsArray(lotT, cDate)[i] : 0);
-    if (!dd || (ymdOf(dd, true) !== day && ymdOf(dd, false) !== day)) return;
+    if (pick ? !AFTER_PICK.has(id) : (!dd || (ymdOf(dd, true) !== day && ymdOf(dd, false) !== day))) return;
     const rid = getRefId(columnAsArray(lotT, LOT.recipe)[i]);
     const made = Number(columnAsArray(lotT, LOT.made)[i]) || 0;
     const broken = LOT.broken ? Number(columnAsArray(lotT, LOT.broken)[i]) || 0 : 0;
     const hank = cHank ? Number(columnAsArray(lotT, cHank)[i]) || 0 : 0;
     const byWo = {};
+    let boxedQty = 0;
     (allocs[id] || []).forEach(a => {
+      // Already labelled and boxed: it's gone from the pile, so no sheet —
+      // but those spools are still taken out of what this lot has left.
+      if (a.boxed) { boxedQty += a.qty; return; }
       const wo = a.line ? lineWo[a.line] : null; if (!wo) return;
       const info = A.woInfo[wo] || {};
       const o = byWo[wo] = byWo[wo] || { customer: info.customer || '(no name)', code: info.code || '', custId: info.custId || null,
         wantsPhotos: info.wantsPhotos, number: info.number || '', due: info.due || 0, qty: 0 };
       o.qty += a.qty;
     });
-    let avail = made + hank - broken - Object.values(byWo).reduce((t, o) => t + o.qty, 0);
+    let avail = made + hank - broken - boxedQty - Object.values(byWo).reduce((t, o) => t + o.qty, 0);
     (open[rid] || []).forEach(o => {
       if (o.left <= 0 || o.left > avail) return;
       const k = 'p:' + o.customer + '|' + o.number;
@@ -484,7 +504,7 @@ function buildAfter() {
     const lotNo = String(cNum ? columnAsArray(lotT, cNum)[i] || '' : '');
     const binId = cBin ? getRefId(columnAsArray(lotT, cBin)[i]) : null;
     let stockBin = binId ? (BIN_IDX.code[binId] || '') : '';
-    const spare = Math.max(0, made + hank - taken - broken);
+    const spare = Math.max(0, made + hank - taken - broken - boxedQty);
     const fiber = (cFib ? columnAsArray(lotT, cFib)[i] : '') || A.recFiber[rid] || '';
     if (!stockBin && spare > 0) {
       const a = assignBin(BIN_STATE, BIN_IDX, rid, fiber, spare);
@@ -504,7 +524,57 @@ function buildAfter() {
     if (o.left > 0) AFTER_SHORT.push({ colorway: A.recName[rid] || '', who: (o.code || o.customer) + ' ' + o.number, qty: o.left });
   }));
 }
-let AFTER_SHORT = [];
+let AFTER_SHORT = [], AFTER_PICK = new Set(), AFTER_ALLOCS = {};
+/* Catch-up: thread wound or bagged before the after-dyeing sheets existed has
+   no slip. Pick its lots (number or colourway off the bag or tag) and the same
+   sheets print for them — real allocations not yet boxed, the rest matched to
+   open orders, the remainder as back stock. */
+function afterWhich() {
+  const pick = document.getElementById('aWhich').value === 'pick';
+  document.getElementById('aDateBox').style.display = pick ? 'none' : '';
+  document.getElementById('aPickBox').style.display = pick ? '' : 'none';
+  buildAfter(); render(); if (pick) afterFind();
+}
+function afterLots() {
+  const A = AFTER_SRC; if (!A) return [];
+  const { lotT, LOT } = A;
+  const cNum = findColumn(lotT, ['Lot_Number']), cDate = findColumn(lotT, ['Date_Dyed']);
+  return (lotT.id || []).map((id, i) => ({
+    id, lot: String(cNum ? columnAsArray(lotT, cNum)[i] || '' : ''),
+    rid: getRefId(columnAsArray(lotT, LOT.recipe)[i]),
+    made: Number(columnAsArray(lotT, LOT.made)[i]) || 0,
+    dyed: Number(cDate ? columnAsArray(lotT, cDate)[i] : 0) || 0,
+  })).map(l => ({ ...l, name: A.recName[l.rid] || '' }));
+}
+function afterFind() {
+  const q = (document.getElementById('aFind').value || '').trim().toLowerCase();
+  const box = document.getElementById('aFound');
+  const chips = [...AFTER_PICK].map(id => {
+    const l = afterLots().find(x => x.id === id) || { lot: '#' + id, name: '' };
+    return `<span style="display:inline-block;background:#F1EAE2;border:1px solid #D6C8BA;border-radius:14px;padding:3px 10px;margin:2px;font-size:13px">
+      <b>${esc(l.lot)}</b> ${esc(l.name)} <a href="#" onclick="AFTER_PICK.delete(${id});buildAfter();render();afterFind();return false" style="color:#8B3A2A;text-decoration:none;margin-left:4px">&times;</a></span>`;
+  }).join('');
+  let found = '';
+  if (q) {
+    const hits = afterLots().filter(l => !AFTER_PICK.has(l.id) && `${l.lot} ${l.name}`.toLowerCase().includes(q))
+      .sort((a, b) => b.dyed - a.dyed).slice(0, 12);
+    found = hits.length ? hits.map(l => `<button class="sec" style="margin:2px;padding:5px 10px;font-size:13px" onclick="AFTER_PICK.add(${l.id});buildAfter();render();afterFind()">
+        + <b>${esc(l.lot)}</b> ${esc(l.name)} <span style="opacity:.7">&middot; ${l.dyed ? esc(ymdOf(l.dyed, true)) : 'no date'} &middot; ${l.made} made</span></button>`).join('')
+      : '<span style="font-size:13px;opacity:.8">No lot matches.</span>';
+  }
+  box.innerHTML = (chips ? `<div style="margin-bottom:4px">${chips}</div>` : '') + found;
+}
+function afterAddUnboxed() {
+  const A = AFTER_SRC; if (!A) return;
+  const cAst = findColumn(A.allocT, ['Status']);
+  (A.allocT.id || []).forEach((id, i) => {
+    const st = cAst ? String(columnAsArray(A.allocT, cAst)[i] || '') : '';
+    if (/unwound/i.test(st) || !/wound|label/i.test(st) || /pack|box|ship|done/i.test(st)) return;
+    const l = getRefId(columnAsArray(A.allocT, A.ALC.lot)[i]); if (l) AFTER_PICK.add(l);
+  });
+  buildAfter(); render(); afterFind();
+  if (!AFTER_PICK.size) document.getElementById('aFound').innerHTML = '<span style="font-size:13px">Nothing is wound and waiting for labels right now.</span>';
+}
 function toggleLot(id, on) { if (on) AFTER_OFF.delete(id); else AFTER_OFF.add(id); render(); }
 function renderAfter() {
   const lots = AFTER.filter(l => !AFTER_OFF.has(l.lotId));
@@ -536,7 +606,9 @@ function renderAfter() {
     ${AFTER_SHORT.length ? `<div class="muted" style="margin-top:6px"><span class="warn">Not covered by any one lot today:</span>
       ${AFTER_SHORT.map(x => `${esc(x.colorway)} &mdash; ${esc(x.who)} &times;${x.qty}`).join(' &middot; ')}.
       Those lots' spools print as back stock; dye a bigger pot, or decide at the winding bench.</div>` : ''}`
-    : `<span class="warn">No lots logged as dyed on ${esc(document.getElementById('aDate').value)}.</span> Log the pots in Batch Assignment, then Reload.`;
+    : (document.getElementById('aWhich').value === 'pick'
+      ? `<span class="muted">Find each lot above (number or colourway from the bag or tag) and add it &mdash; or add everything wound but not boxed.</span>`
+      : `<span class="warn">No lots logged as dyed on ${esc(document.getElementById('aDate').value)}.</span> Log the pots in Batch Assignment, then Reload.`);
 }
 
 /* ── load from Grist ──────────────────────────────────────────────────── */
