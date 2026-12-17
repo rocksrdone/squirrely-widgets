@@ -29,6 +29,12 @@
   .pb-main { flex: 1 1 180px; min-width: 0; }
   .pb-name { font-size: 15px; font-weight: 700; }
   .pb-sub { font-size: 11.5px; color: #8B7D72; margin-top: 2px; }
+  .pb-should { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+  .pb-should span { font-size: 13px; background: #EEF4F2; border: 1px solid #BFD8D1; border-radius: 6px; padding: 3px 9px; }
+  .pb-should span b { font-size: 16px; color: var(--teal); }
+  .pb-check { width: 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: #FFF6EC; border: 1px solid #E6C9A8; border-radius: 6px; padding: 8px 10px; }
+  .pb-check input, .pb-check select { font: inherit; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 5px; width: 90px; }
+  .pb-check select { width: auto; }
   .pb-bins { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .pb-bin { font-family: 'DM Mono', ui-monospace, monospace; font-size: 20px; font-weight: 700; padding: 4px 12px; border-radius: 6px; background: var(--ink); color: white; }
   .pb-bin.also { font-size: 13px; padding: 3px 8px; background: #8B7D72; }
@@ -1301,7 +1307,7 @@ const VIEW_HINT = {
   wind: 'Pick a line, choose which lots to draw from, then wind and bag it with its slip. Bags can all go in one box for the label table.',
   labels: 'Each bag\u2019s slip says which order. Label it, put it in that order\u2019s box, then tap Labelled \u2192 box.',
   all: 'Everything at once — winding queue on top of what\u2019s waiting on labels.',
-  putback: 'Extras from the bucket: search the colourway and it shows the bin it lives in. Only add to the count if the spools weren\u2019t already counted.',
+  putback: 'Search the colourway: it shows the bin and how many SHOULD be in the bag. Count the bag before it goes back \u2014 if it\u2019s different, tap \u201ccount is off\u201d.',
 };
 
 function viewBar() {
@@ -1658,19 +1664,24 @@ function putBackHtml() {
       : g.usual ? `<span class="pb-bin">${esc(g.usual.code)}</span><span class="pb-note">its usual bin (empty now)</span>`
       : (g.suggest ? `<span class="pb-bin new" title="${esc(g.suggest.why || '')}">${esc(g.suggest.code)}</span><span class="pb-note">new — none on the shelf</span>`
                    : `<span class="pb-note">no bin</span>`);
-    const fib = Object.entries(g.fib).filter(([, x]) => x.wound || x.hank)
-      .map(([f, x]) => `${esc(f)} ${[x.wound ? x.wound + ' wound' : '', x.hank ? x.hank + ' hank' : ''].filter(Boolean).join(' · ')}`)
-      .join(' &nbsp;|&nbsp; ');
+    // What SHOULD be in the bag right now, per fibre (a bag is one colourway
+    // in one fibre). Whatever the winder took for an order is already off
+    // these numbers, so the put-back person just counts and compares.
+    const fibs = Object.entries(g.fib).filter(([, x]) => x.wound || x.hank);
+    const fib = fibs.length ? `<div class="pb-should">${fibs.map(([f, x]) =>
+      `<span>${esc(f)} bag: ${x.wound ? `<b>${x.wound}</b> wound` : ''}${x.wound && x.hank ? ' + ' : ''}${x.hank ? `<b>${x.hank}</b> hank` : ''}</span>`).join('')}</div>` : '';
     const idx = all.indexOf(g);
     const isOpen = PB.open === g.key;
     return `${head}<div class="pb-row ${isOpen ? 'open' : ''}">
       <div class="pb-main">
         <div class="pb-name">${esc(g.name)}</div>
-        <div class="pb-sub">${fib || 'none on the shelf'}</div>
+        ${fib ? `<div class="pb-sub">should be in the bag &mdash; count before it goes back</div>${fib}` : '<div class="pb-sub">none on the shelf</div>'}
       </div>
       <div class="pb-bins">${binHtml}</div>
+      ${fib ? `<button class="pb-add" onclick="pbCheckToggle(${idx})" title="The count in the bag doesn't match — flag it for a recount">${PB.check === g.key ? 'close' : 'count is off'}</button>` : ''}
       ${pbVendorBtns(g)}
       <button class="pb-add" onclick="pbToggle(${idx})">${isOpen ? 'close' : '+ add to count'}</button>
+      ${PB.check === g.key ? pbCheckHtml(g, idx) : ''}
       ${isOpen ? pbFormHtml(g) : ''}
     </div>`;
   }).join('');
@@ -1705,6 +1716,41 @@ function pbVendor(gi, si) {
   const x = pbSkus(g)[si]; if (!x) return;
   StockOps.openVendorStock(x.sku, { target: x.listed, targetLabel: 'listed in Grist',
     title: `${g.name}${x.fiber ? ' ' + x.fiber : ''}`, onGrist: () => loadPutBack(true).then(render) });
+}
+
+/* Count is off: no stock is changed here. It raises a Problem on the Jobs
+   list with what Grist expected and what the bag had, for whoever audits. */
+function pbCheckToggle(idx) {
+  const g = (PB.groups || [])[idx]; if (!g) return;
+  PB.check = PB.check === g.key ? null : g.key; S.pbFocus = false; render();
+}
+function pbCheckHtml(g, idx) {
+  const fibs = Object.entries(g.fib).filter(([, x]) => x.wound || x.hank);
+  return `<div class="pb-check">
+    <span>Bag</span><select id="pbcF">${fibs.map(([f, x]) => `<option value="${esc(f)}">${esc(f)} — should be ${x.wound + x.hank}</option>`).join('')}</select>
+    <span>actually has</span><input id="pbcN" type="number" min="0" inputmode="numeric">
+    <button class="glove sort" onclick="pbCheckSave(${idx})">Flag for recount</button>
+    <span style="font-size:11.5px;color:#8B7D72;width:100%">Put the bag back as it is. This doesn't change any counts — it goes on the Jobs list as a problem to check.</span>
+  </div>`;
+}
+async function pbCheckSave(idx) {
+  const g = (PB.groups || [])[idx]; if (!g) return;
+  const f = document.getElementById('pbcF').value, nRaw = document.getElementById('pbcN').value;
+  if (nRaw === '') { showToast('Enter what the bag actually has'); return; }
+  const n = Math.round(Number(nRaw) || 0), x = g.fib[f] || { wound: 0, hank: 0 }, should = x.wound + x.hank;
+  if (n === should) { PB.check = null; render(); showToast('That matches — nothing to flag'); return; }
+  const lot = g.lots.find(l => (l.fiber || '?') === f && (l.onHand + l.hank) > 0) || g.lots.find(l => (l.fiber || '?') === f) || g.lots[0];
+  const bin = (g.bins[0] && g.bins[0].code) || '';
+  try {
+    await grist.docApi.applyUserActions([['AddRecord', 'Worker_Tasks', null, {
+      Created: Math.floor(Date.now() / 1000), Type: 'Put away', Status: 'Problem',
+      Instruction: `Count check at put back: ${g.name} ${f} — Grist says ${should}, bag has ${n} (${n > should ? '+' : ''}${n - should})`,
+      Recipe: lot && lot.recipe ? lot.recipe.id : null, Lot: lot ? lot.id : null, Qty: should, Found_Qty: n,
+      Bin: bin, Worker_Note: 'Counted at the put back bin',
+    }]]);
+    PB.check = null; render();
+    showToast(`Flagged: ${g.name} ${f} — ${n} in the bag, Grist says ${should}`);
+  } catch (e) { console.error(e); showToast('Could not flag it: ' + (e.message || e)); }
 }
 
 function pbToggle(idx) {
