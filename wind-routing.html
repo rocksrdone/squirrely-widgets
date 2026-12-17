@@ -1250,21 +1250,12 @@ function binsHtml(withTitle) {
            <span class="bin-item-tick">&#10003; boxed</span>
          </div>`;
       }
-      const sorted = canSort && it.sortedQty >= it.qty;
-      // Sorting comes first: a bagged colorway goes into the customer's bin,
-      // and only then is it labelled. Labelling stays locked until it is in the
-      // bin, because that is the order the physical work happens in and an
-      // out-of-order tap here means a bag labelled on the bench and lost.
-      const sortBtn = !canSort ? ''
-        : sorted
-          ? `<button class="glove ghost" onclick="undoSorted(${b.woId}, '${it.key}')"
-               title="Put it back — not actually in the bin">&#10003; in ${esc(bin)}</button>`
-          : `<button class="glove sort" onclick="markSorted(${b.woId}, '${it.key}')"
-               title="These ${it.qty} spools are bagged and going into the bin">&rarr; ${esc(bin || 'bin')}</button>`;
-      const labelBtn = (canSort && !sorted)
-        ? `<button class="glove" disabled title="Sort it into the bin first">Labelled &rarr; box</button>`
-        : `<button class="glove pack" onclick="markPacked(${b.woId}, '${it.key}')"
-             title="Labels are on these ${it.qty} spool${it.qty === 1 ? '' : 's'} and they're in the box">Labelled &rarr; box</button>`;
+      // One tap per colourway. Bags come off the winder into one box with
+      // their slips; the slip says which order, so sorting and labelling
+      // happen together here. Labelled -> box also records the order bin.
+      const sortBtn = '';
+      const labelBtn = `<button class="glove pack" onclick="markPacked(${b.woId}, '${it.key}')"
+             title="Labels are on these ${it.qty} spool${it.qty === 1 ? '' : 's'} and they're in ${esc(bin || 'the order')}'s box">Labelled &rarr; box</button>`;
       return hankRow + `<div class="bin-item">
            <span class="bin-item-name">${esc(it.name)} <span class="bin-item-qty">&times;${it.qty}</span> ${photoBadge(lineIdOfKey(it.key), true)}</span>
            <span class="bin-btns">${sortBtn}${labelBtn}</span>
@@ -1273,11 +1264,8 @@ function binsHtml(withTitle) {
     const openItems = b.itemList.filter(i => i.qty > 0).length;
     // Spools and colorways are different units — say which is which rather
     // than running "12 to go · 2 of 5" together and leaving it ambiguous.
-    const nSorted = b.itemList.filter(i => i.qty > 0 && i.sortedQty >= i.qty).length;
-    const nOpen = b.itemList.filter(i => i.qty > 0).length;
     const progress = [
       b.doneCount ? `${b.doneCount} of ${b.itemList.length} colorways boxed` : '',
-      (canSort && nOpen) ? `${nSorted} of ${nOpen} in ${bin || 'the bin'}` : '',
     ].filter(Boolean).map(x => ' &middot; ' + x).join('');
     return `
       <div class="bin-card">
@@ -1293,9 +1281,8 @@ function binsHtml(withTitle) {
                would mark colourways nobody can see. */
             const lock = hiddenN > 0;
             const dis = lock ? ` disabled title="Clear the search (or search the customer) to use this — it would also mark the ${hiddenN} colourway${hiddenN === 1 ? '' : 's'} not shown"` : '';
-            return `${openItems > 1 ? (canSort && b.itemList.some(i => i.qty > 0 && i.sortedQty < i.qty)
-            ? `<button class="glove sort" ${lock ? dis : `onclick="markSorted(${b.woId}, null)" title="All remaining bagged colorways into ${esc(bin)}"`}>All &rarr; ${esc(bin || 'bin')}</button>`
-            : `<button class="glove ghost" ${lock ? dis : `onclick="markPacked(${b.woId}, null)" title="Mark all ${openItems} remaining colorways labelled and boxed"`}>All ${openItems} done</button>`) : ''}`;
+            return `${openItems > 1
+            ? `<button class="glove ghost" ${lock ? dis : `onclick="markPacked(${b.woId}, null)" title="Mark all ${openItems} remaining colorways labelled and boxed"`}>All ${openItems} done</button>` : ''}`;
           })()}
         </div>
         ${S.photos ? SSPhotos.orderBanner(S.photos.order(b.woId)) : ''}
@@ -1311,8 +1298,8 @@ function binsHtml(withTitle) {
 function setView(v) { S.view = v; S.pbFocus = false; render(); if (v === 'putback') { loadPutBack().then(render); } }
 
 const VIEW_HINT = {
-  wind: 'Pick a line, choose which lots to draw from, then wind and bag into that customer\u2019s bin.',
-  labels: 'Print the labels, stick them on, then tick each colorway as it goes in the box.',
+  wind: 'Pick a line, choose which lots to draw from, then wind and bag it with its slip. Bags can all go in one box for the label table.',
+  labels: 'Each bag\u2019s slip says which order. Label it, put it in that order\u2019s box, then tap Labelled \u2192 box.',
   all: 'Everything at once — winding queue on top of what\u2019s waiting on labels.',
   putback: 'Extras from the bucket: search the colourway and it shows the bin it lives in. Only add to the count if the spools weren\u2019t already counted.',
 };
@@ -1483,9 +1470,11 @@ async function markPacked(woId, itemKey) {
   const ids = items.reduce((acc, i) => acc.concat(i.allocIds), []);
   if (!ids.length) return;
   const { ALLOC } = S.cols;
+  const fields = { [ALLOC.status]: ids.map(() => S.packedStatus) };
+  const bin = orderBinCode(b.customerCode, b.orderNumber);
+  if (ALLOC.orderBin && bin) fields[ALLOC.orderBin] = ids.map(() => bin);
   try {
-    await grist.docApi.applyUserActions([['BulkUpdateRecord', 'Lot_Allocations', ids,
-      { [ALLOC.status]: ids.map(() => S.packedStatus) }]]);
+    await grist.docApi.applyUserActions([['BulkUpdateRecord', 'Lot_Allocations', ids, fields]]);
     S.boxed.unshift({
       allocIds: ids, customerName: b.customerName,
       summary: items.map(i => `${i.name} ×${i.qty}`).join(' · '),
