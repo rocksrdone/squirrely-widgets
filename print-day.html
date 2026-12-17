@@ -265,6 +265,30 @@ body { margin: 0; font-family: Helvetica, Arial, sans-serif; color: #000; backgr
 .pl-map .c b { display: block; font-size: 12px; letter-spacing: .5px; }
 .pl-map .c span { display: block; font-size: 8.5px; color: #666; }
 
+/* ---------- order bag page : one Letter page per order ---------- */
+.page.obag { display: block; width: 8in; }
+.obag { padding: .35in .25in; font-family: Arial, Helvetica, sans-serif; color: #000; }
+.obag .obh { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; border-bottom: 3px solid #000; padding-bottom: 8px; }
+.obag .obt { font-size: 26px; font-weight: bold; }
+.obag .obs { font-size: 13px; color: #333; margin-top: 2px; }
+.obag .obb { border: 2px solid #000; padding: 4px 12px; text-align: center; }
+.obag .obb b { font-size: 22px; letter-spacing: 1px; }
+.obag .cp { font-size: 9px; text-transform: uppercase; letter-spacing: 1px; color: #555; }
+.obag .obtab { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+.obag .obtab th { text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: .8px; color: #444; border-bottom: 1.5px solid #000; padding: 4px; }
+.obag .obtab td { border-bottom: 1px solid #BBB; padding: 5px 4px; vertical-align: top; }
+.obag .obtab .n { text-align: right; width: .7in; }
+.obag .obtab .run { font-weight: bold; font-size: 15px; }
+.obag .obtab .tk { width: .3in; }
+.obag .obtab .lots { font-size: 11.5px; }
+.obag .obtab tr.dim td { color: #888; }
+.obag .cb { display: inline-block; width: 14px; height: 14px; border: 1.5px solid #000; }
+.obag .st { font-weight: bold; }
+.obag .obf { margin-top: 10px; font-size: 15px; }
+.obag .obl { margin-top: 8px; font-size: 11.5px; line-height: 1.45; }
+.obag .obl.dimt { color: #666; }
+.obag .obn { margin-top: 6px; font-size: 11px; color: #444; }
+
 /* ---------- outer bag label : 4 x 2.625in, 8 per page ----------
    Ported from print-tool.html (retired 2026-10-29). Deliberately blank: one
    goes on each finished bag, and how many bags a batch becomes is decided at
@@ -293,6 +317,7 @@ body { margin: 0; font-family: Helvetica, Arial, sans-serif; color: #000; backgr
       <option value="date">Dyed on a day</option><option value="pick">Lots I pick (catch-up)</option></select></div>
     <div id="aDateBox"><label>Lots dyed on</label><input type="date" id="aDate" onchange="buildAfter();render()"></div>
     <div class="checks">
+      <span><input type="checkbox" id="aBag" checked onchange="render()"> order bag page (whole bag, running total)</span>
       <span><input type="checkbox" id="aStock" checked onchange="render()"> back stock sheets</span>
     </div>
     <div><label>spare sheets</label><input type="number" id="aSpare" value="1" min="0" max="12" onchange="render()"></div>
@@ -469,10 +494,13 @@ function buildAfter() {
     const l = getRefId(columnAsArray(allocT, ALC.lot)[i]); if (!l) return;
     const st = cAst ? String(columnAsArray(allocT, cAst)[i] || '') : '';
     (allocs[l] = allocs[l] || []).push({ line: getRefId(columnAsArray(allocT, ALC.line)[i]), qty: Number(columnAsArray(allocT, ALC.qty)[i]) || 0,
-      boxed: /pack|box|ship|done/i.test(st) });
+      boxed: /pack|box|ship|done/i.test(st), unwound: /unwound/i.test(st) });
   });
   const pick = document.getElementById('aWhich').value === 'pick';
-  AFTER_ALLOCS = allocs;
+  AFTER_ALLOCS = allocs; AFTER_PLANNED = {};
+  const lotNoOf = {};
+  (lotT.id || []).forEach((id, i) => { lotNoOf[id] = String(cNum ? columnAsArray(lotT, cNum)[i] || '' : ''); });
+  AFTER_LOTNO = lotNoOf; AFTER_LINEWO = lineWo;
   (lotT.id || []).forEach((id, i) => {
     const dd = Number(cDate ? columnAsArray(lotT, cDate)[i] : 0);
     if (pick ? !AFTER_PICK.has(id) : (!dd || (ymdOf(dd, true) !== day && ymdOf(dd, false) !== day))) return;
@@ -488,15 +516,16 @@ function buildAfter() {
       if (a.boxed) { boxedQty += a.qty; return; }
       const wo = a.line ? lineWo[a.line] : null; if (!wo) return;
       const info = A.woInfo[wo] || {};
-      const o = byWo[wo] = byWo[wo] || { customer: info.customer || '(no name)', code: info.code || '', custId: info.custId || null,
-        wantsPhotos: info.wantsPhotos, number: info.number || '', due: info.due || 0, qty: 0 };
+      const o = byWo['w' + wo] = byWo['w' + wo] || { customer: info.customer || '(no name)', code: info.code || '', custId: info.custId || null,
+        wantsPhotos: info.wantsPhotos, number: info.number || '', due: info.due || 0, qty: 0, woId: wo };
       o.qty += a.qty;
     });
     let avail = made + hank - broken - boxedQty - Object.values(byWo).reduce((t, o) => t + o.qty, 0);
     (open[rid] || []).forEach(o => {
       if (o.left <= 0 || o.left > avail) return;
-      const k = 'p:' + o.customer + '|' + o.number;
+      const k = 'w' + o.woId;
       const t = byWo[k] = byWo[k] || { ...o, qty: 0, planned: true };
+      (AFTER_PLANNED[o.lineId] = AFTER_PLANNED[o.lineId] || []).push({ lot: lotNoOf[id], qty: o.left });
       t.qty += o.left; avail -= o.left; o.left = 0;
     });
     const orders = Object.values(byWo).filter(o => o.qty > 0).sort((a, b) => (a.due || 0) - (b.due || 0));
@@ -524,7 +553,59 @@ function buildAfter() {
     if (o.left > 0) AFTER_SHORT.push({ colorway: A.recName[rid] || '', who: (o.code || o.customer) + ' ' + o.number, qty: o.left });
   }));
 }
-let AFTER_SHORT = [], AFTER_PICK = new Set(), AFTER_ALLOCS = {};
+let AFTER_SHORT = [], AFTER_PICK = new Set(), AFTER_ALLOCS = {}, AFTER_PLANNED = {}, AFTER_LOTNO = {}, AFTER_LINEWO = {};
+
+/* One page per order: everything that belongs in that order's bag, colourway
+   by colourway, with the lot(s) each came from and a running total of spools
+   that should be in the bag. Several lots end up in one bag, so this is the
+   sheet that says "the bag is complete" (or what's still to come). */
+function orderBagPage(woId) {
+  const A = AFTER_SRC, info = A.woInfo[woId] || {};
+  const { wolT, WOL } = A;
+  const byLineAlloc = {};
+  Object.entries(AFTER_ALLOCS).forEach(([lot, list]) => list.forEach(a => {
+    if (!a.line) return;
+    (byLineAlloc[a.line] = byLineAlloc[a.line] || []).push({ lot: AFTER_LOTNO[lot] || '', qty: a.qty, boxed: a.boxed, unwound: a.unwound });
+  }));
+  const lines = [];
+  (wolT.id || []).forEach((id, i) => {
+    if (getRefId(columnAsArray(wolT, WOL.workOrder)[i]) !== woId) return;
+    const rid = WOL.recipe ? getRefId(columnAsArray(wolT, WOL.recipe)[i]) : null;
+    const need = Number(columnAsArray(wolT, WOL.qtyNeeded)[i]) || 0;
+    if (need <= 0) return;
+    const real = byLineAlloc[id] || [], plan = AFTER_PLANNED[id] || [];
+    const boxed = real.filter(a => a.boxed).reduce((t, a) => t + a.qty, 0);
+    const inBag = real.filter(a => !a.boxed).reduce((t, a) => t + a.qty, 0) + plan.reduce((t, a) => t + a.qty, 0);
+    const lots = [...real.filter(a => !a.boxed).map(a => `${a.lot} &times;${a.qty}${a.unwound ? ' (hank)' : ''}`),
+                  ...plan.map(a => `<b>${esc(a.lot)}</b> &times;${a.qty} <i>this print</i>`)];
+    lines.push({ name: A.recName[rid] || '(no colourway)', need, boxed, inBag, lots, thisPrint: plan.length > 0 });
+  });
+  lines.sort((a, b) => (b.thisPrint - a.thisPrint) || ((b.inBag > 0) - (a.inBag > 0)) || a.name.localeCompare(b.name));
+  let run = 0;
+  // Already-boxed and not-yet-dyed colourways aren't in the bag: name them in
+  // one line each instead of a row apiece, so the page is the bag, not the order.
+  const gone = lines.filter(l => !l.inBag && l.boxed >= l.need);
+  const later = lines.filter(l => !l.inBag && l.boxed < l.need);
+  const rows = lines.filter(l => l.inBag).map(l => {
+    const state = l.boxed >= l.need ? 'boxed already' : l.inBag + l.boxed >= l.need ? '' : l.inBag ? `short ${l.need - l.inBag - l.boxed}` : 'not dyed yet';
+    if (l.inBag) run += l.inBag;
+    return `<tr${l.inBag ? '' : ' class="dim"'}><td class="tk">${l.inBag ? '<span class="cb"></span>' : ''}</td>
+      <td><b>${esc(l.name)}</b></td><td class="n">${l.need}</td><td class="n">${l.inBag || '&mdash;'}</td>
+      <td class="n run">${l.inBag ? run : ''}</td><td class="lots">${l.lots.join(' &middot; ') || ''}${state ? ` <span class="st">${state}</span>` : ''}</td></tr>`;
+  }).join('');
+  const todo = lines.filter(l => l.inBag + l.boxed < l.need).length;
+  const bin = orderBin({ code: info.code, number: info.number });
+  return `<div class="page obag"><div class="obh">
+      <div><div class="obt">${esc(info.customer || 'Order')}</div><div class="obs">Order ${esc(info.number || '')} &middot; what belongs in this bag</div></div>
+      <div class="obb"><div class="cp">order bin</div><b>${esc(bin || '—')}</b></div></div>
+    <table class="obtab"><tr><th></th><th>colourway</th><th class="n">ordered</th><th class="n">in bag</th><th class="n">running total</th><th>lot(s)</th></tr>${rows || '<tr><td></td><td colspan="5">Nothing in the bag yet.</td></tr>'}</table>
+    ${later.length ? `<div class="obl"><b>Still to come (${later.length}):</b> ${later.map(l => `${esc(l.name)} &times;${l.need - l.boxed}`).join(' &middot; ')}</div>` : ''}
+    ${gone.length ? `<div class="obl dimt"><b>Already boxed (${gone.length}):</b> ${gone.map(l => esc(l.name)).join(' &middot; ')}</div>` : ''}
+    <div class="obf"><b>Bag total: ${run} spool${run === 1 ? '' : 's'}</b> &middot; ${lines.filter(l => l.inBag).length} colourway${lines.filter(l => l.inBag).length === 1 ? '' : 's'} in the bag
+      ${todo ? ` &middot; <span class="st">${todo} colourway${todo === 1 ? '' : 's'} still to come &mdash; bag not complete</span>` : ' &middot; nothing else to come'}</div>
+    <div class="obn">Tick each colourway as its bag goes in. Lots marked <i>this print</i> have a slip in this stack; the others were wound earlier and should already be in the bag.</div>
+  </div>`;
+}
 /* Catch-up: thread wound or bagged before the after-dyeing sheets existed has
    no slip. Pick its lots (number or colourway off the bag or tag) and the same
    sheets print for them — real allocations not yet boxed, the rest matched to
@@ -587,6 +668,8 @@ function renderAfter() {
   const nSpare = Math.max(0, Number(document.getElementById('aSpare').value) || 0);
   for (let i = 0; i < nSpare; i++) items.push({ kind: 'spare' });
   let html = '';
+  const woIds = [...new Set(lots.flatMap(l => l.orders.map(o => o.woId)).filter(Boolean))];
+  if (document.getElementById('aBag').checked) html += woIds.map(orderBagPage).join('');
   if (items.length) impose(items.length, SHEETS_PER_PAGE).forEach(p => {
     html += '<div class="page">' + p.map(i => sheetFor(i === null ? null : items[i])).join('') + '</div>';
   });
@@ -600,7 +683,7 @@ function renderAfter() {
       <td class="muted">${l.orders.length ? l.orders.map(o => `${esc(o.code || o.customer)} ${esc(o.number)} &times;${o.qty}`).join(' &middot; ') : '<span class="warn">no open orders for it</span>'}</td>
       <td class="muted">${l.spare ? `${l.spare} back stock${l.stockBin ? ' &rarr; ' + esc(l.stockBin) : ''}` : ''}${l.broken ? ` &middot; ${l.broken} broken` : ''}</td>
     </tr>`).join('')}</table>
-    <div class="muted" style="margin-top:8px">${nOrd} order sheet${nOrd === 1 ? '' : 's'}${nStk ? ` + ${nStk} back stock` : ''}${nSpare ? ` + ${nSpare} spare` : ''}, ${SHEETS_PER_PAGE} to a page.
+    <div class="muted" style="margin-top:8px">${document.getElementById('aBag').checked && woIds.length ? `${woIds.length} order bag page${woIds.length === 1 ? '' : 's'} (whole bag, running total) first, then ` : ''}${nOrd} order sheet${nOrd === 1 ? '' : 's'}${nStk ? ` + ${nStk} back stock` : ''}${nSpare ? ` + ${nSpare} spare` : ''}, ${SHEETS_PER_PAGE} to a page.
       Orders are matched to each lot soonest-due first, a whole order line from one lot; a line too big for a lot waits for the next one.
       A lot that covers no open order only gets a back stock sheet.</div>
     ${AFTER_SHORT.length ? `<div class="muted" style="margin-top:6px"><span class="warn">Not covered by any one lot today:</span>
@@ -733,7 +816,7 @@ async function load() {
       (demand[rid] = demand[rid] || []).push({
         customer: info.customer || '(no name)', code: info.code || '', custId: info.custId || null,
         wantsPhotos: info.wantsPhotos,
-        number: info.number || '', qty: rem, due: info.due,
+        number: info.number || '', qty: rem, due: info.due, woId, lineId: id,
       });
     });
 
