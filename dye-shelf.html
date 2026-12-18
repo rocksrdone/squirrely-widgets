@@ -168,6 +168,13 @@ function swatch(d) {
 let S = { tab: 'put', dyes: {}, dyeList: [], jars: [], coUsed: {}, cap: 10, softCap: 6, sel: null, open: null,
           sub: null, q: '', foundQ: '', found: { dyeId: null, ml: '', bin: '' }, log: [], busy: false, hasChecked: false, hasDiscards: false };
 
+/* Keep two screens in step: re-read every 20 s while nobody is typing. */
+setInterval(() => {
+  const a = document.activeElement;
+  if (document.hidden || S.busy || (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName))) return;
+  load().then(render).catch(() => {});
+}, 20000);
+
 async function load() {
   if (window.SSSettings) { await SSSettings.load(); applyRackSettings();
     S.cap = SSSettings.num('Dye_Bin_Jar_Capacity', 10); S.softCap = SSSettings.num('Dye_Bin_Unrelated_Cap', 6); }
@@ -253,8 +260,35 @@ async function undo(i) {
 }
 function jarName(j) { const d = S.dyes[j.dyeId]; return d ? d.name : 'Unknown dye'; }
 
-async function putIn(jarId, bin) {
+/* Two computers can work the shelf at once. Each screen's suggestion was
+   worked out from what it loaded earlier, so before saving, re-read the shelf:
+   if the other computer has since filled that bin, put this jar away already,
+   or the suggestion now points somewhere else, stop and show the new answer
+   instead of crowding a bin or splitting a group. */
+async function freshCheck(jarId, bin, fromSuggestion) {
+  const prevBin = (S.jars.find(x => x.id === jarId) || {}).rawBin || '';
+  S.busy = true;
+  try { await load(); } catch (e) { S.busy = false; return true; }
+  S.busy = false;
+  const j = S.jars.find(x => x.id === jarId);
+  if (!j) { render(); toast('That jar was already dealt with on the other computer'); return false; }
+  if (isGridBin(j.bin) && j.rawBin !== prevBin) { render(); toast(`Already put in ${j.bin} on the other computer`); return false; }
+  const inBin = (binGroups(jarId)[bin] || []).length;
+  if (inBin >= S.cap) { render(); toast(`${bin} just filled up (other computer) — pick again`); return false; }
+  if (fromSuggestion) {
+    const now = suggestBin(j.dyeId, jarId);
+    if (now.bin && now.bin !== bin) { render(); toast(`Shelf changed on the other computer — it now goes in ${now.bin}. Tap again.`); return false; }
+  }
+  return true;
+}
+
+async function putIn(jarId, bin, fromSuggestion, isCorrection) {
+  if (S.busy) return;
+  const mlTyped = (document.getElementById('ml-' + jarId) || {}).value;
+  if (!isCorrection && !(await freshCheck(jarId, bin, fromSuggestion))) return;
   const j = S.jars.find(x => x.id === jarId); if (!j || !bin) return;
+  const mlBox = document.getElementById('ml-' + jarId);
+  if (mlBox && mlTyped !== undefined) mlBox.value = mlTyped;
   const f = { Bin_Location: bin }, before = { Bin_Location: j.rawBin };
   const mlEl = document.getElementById('ml-' + jarId);
   if (mlEl && mlEl.value !== '' && Number(mlEl.value) !== Number(j.ml)) { f.Quantity_mL = Number(mlEl.value); before.Quantity_mL = j.ml; }
@@ -301,6 +335,25 @@ async function addFound() {
   if (!f.dyeId) { toast('Pick the dye'); return; }
   if (!(ml > 0)) { toast('Enter the mL'); return; }
   if (!f.bin) { toast('Pick the bin'); return; }
+  /* One jar per dye. A "found" jar is often one Grist already has — waiting
+     on the put-away list, or written down in another bin — so look first. */
+  S.busy = true; try { await load(); } catch (e) {} S.busy = false;
+  const same = S.jars.filter(x => x.dyeId === f.dyeId);
+  const name0 = (S.dyes[f.dyeId] || {}).name;
+  if (same.length) {
+    const j = same.find(x => !isGridBin(x.bin)) || same[0];
+    if (isGridBin(j.bin) && j.bin !== f.bin) {
+      render();
+      toast(`Grist already has ${name0} in ${j.bin} (${j.ml || 0} mL). If this is that jar, fix it on "On the shelf"; if the old one is gone, discard it there first.`);
+      return;
+    }
+    const upd = { Quantity_mL: ml, Bin_Location: f.bin }, before = { Quantity_mL: j.ml, Bin_Location: j.rawBin };
+    if (S.hasChecked) { upd.Last_Checked = nowSec(); before.Last_Checked = j.checked || null; }
+    const ok = await act([['UpdateRecord', 'Dye_Stock', j.id, upd]],
+      `${name0}: the jar Grist already had — now ${ml} mL in ${f.bin}`, [['UpdateRecord', 'Dye_Stock', j.id, before]]);
+    if (ok) { S.found = { dyeId: null, ml: '', bin: '' }; S.foundQ = ''; render(); }
+    return;
+  }
   const fields = { Dye: f.dyeId, Quantity_mL: ml, Bin_Location: f.bin };
   const mixed = (document.getElementById('fmixed') || {}).value;
   if (mixed) fields.Mixed_Date = Math.floor(Date.parse(mixed + 'T00:00:00Z') / 1000);
@@ -345,12 +398,12 @@ function putTab() {
       <div class="acts">
         <label style="font-size:12px;color:var(--muted)">mL <input class="ml" id="ml-${j.id}" type="number" min="0" value="${esc(j.ml ?? '')}"></label>
         ${sug.bin ? `<span class="bin">${esc(sug.bin)}</span><span class="why">${esc(sug.why)}</span>
-          <button class="btn go" ${S.busy ? 'disabled' : ''} onclick="putIn(${j.id}, '${sug.bin}')">Put in ${esc(sug.bin)} ✓</button>`
+          <button class="btn go" ${S.busy ? 'disabled' : ''} onclick="putIn(${j.id}, '${sug.bin}', true)">Put in ${esc(sug.bin)} ✓</button>`
           : `<span class="why">${esc(sug.why)}</span>`}
         <button class="btn small" onclick="toggleSub('bin', ${j.id})">${other ? 'close' : 'other bin'}</button>
       </div>
       ${j.rawBin && !isGridBin(j.bin) ? `<div class="sub"><span class="cap">Labelled "${esc(j.rawBin)}", which isn't a bin on the rack.</span></div>` : ''}
-      ${other ? `<div class="sub"><span class="cap">Tap the bin it's going in.</span>${rackHtml(`pickJarBin(${j.id}, '%')`, '', j.id)}</div>` : ''}
+      ${other ? `<div class="sub"><span class="cap">Tap the bin it's going in.</span>${rackHtml(`pickPutBin(${j.id}, '%')`, '', j.id)}</div>` : ''}
     </div>`;
   }).join('');
 }
@@ -444,7 +497,8 @@ function selBin(b) { S.sel = S.sel === b ? null : b; S.sub = null; render(); }
 function toggleSub(type, id) { S.sub = S.sub && S.sub.type === type && S.sub.id === id ? null : { type, id }; render(); }
 function pickDye(id) { S.found = { dyeId: id, ml: '', bin: '' }; render(); }
 function pickFoundBin(b) { S.found.ml = (document.getElementById('fml') || {}).value || S.found.ml; S.found.bin = b; render(); }
-function pickJarBin(id, bin) { putIn(id, bin); }
+function pickJarBin(id, bin) { putIn(id, bin, false, true); }   // "it's actually in…": record what is
+function pickPutBin(id, bin) { putIn(id, bin, false, false); }  // putting away: check the shelf first
 
 grist.ready({ requiredAccess: 'full' });
 (async () => {

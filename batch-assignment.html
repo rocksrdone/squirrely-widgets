@@ -992,6 +992,7 @@ async function loadForRecipe(record) {
     const stockEntries = [];
     (stockTableUpfront.id || []).forEach((id, i) => {
       stockEntries.push({
+        id,
         dyeRef: getRefId(columnAsArray(stockTableUpfront, STOCK.dye)[i]),
         bin: columnAsArray(stockTableUpfront, STOCK.bin)[i] || '',
         mixed: STOCK.mixedDate ? columnAsArray(stockTableUpfront, STOCK.mixedDate)[i] : null,
@@ -1155,6 +1156,9 @@ async function loadForRecipe(record) {
         others,
         suggestedBin: binSuggestion.bin,
         suggestedBinNote: binSuggestion.note,
+        // What was in that bin when the suggestion was made, so put-away can
+        // tell if another computer has put jars there since.
+        suggestedBinRows: stockEntries.filter(s => normBin(s.bin) === normBin(binSuggestion.bin) && s.dyeRef !== dyeId).map(s => s.id).sort().join(','),
         // A jar already on the shelf for this dye, and how old it is. Shelf life
         // runs from Mixed_Date, so whether today's put-away resets that clock is
         // the one thing worth knowing — and it is a two-button question, not the
@@ -1356,6 +1360,7 @@ function render() {
           ${binBtn}
           <button class="act-btn dump" onclick="dumpDye(${idx})">Dump</button>
         </div>
+        ${jar && c.suggestedBin ? `<div class="dye-block-why" style="color:#8B3A2A;font-weight:600">One container per dye: a jar of this is already ${jar.bin ? 'in ' + esc(normBin(jar.bin) || jar.bin) : 'waiting to be shelved'}. Pour into it (or swap it out for this one) — don't shelve a second jar.</div>` : ''}
       </div>`;
   }).join('');
 
@@ -1727,6 +1732,21 @@ async function putAwayDye(idx, mode) {
     for (let i = 0; i < sIds.length; i++) {
       if (getRefId(columnAsArray(stockTable, stockCol('dye','Dye'))[i]) === c.dyeId) { existingId = sIds[i]; break; }
     }
+    // Another computer may have shelved jars since this suggestion was made
+    // (two people putting dye away at once). If that bin's contents changed,
+    // work the suggestion out again rather than crowd it or split a group.
+    if (c.suggestedBinRows !== undefined) {
+      const dyeCol = columnAsArray(stockTable, stockCol('dye','Dye')), binCol = columnAsArray(stockTable, stockCol('bin','Bin_Location'));
+      const qCol = columnAsArray(stockTable, stockCol('quantity','Quantity_mL'));
+      const nowRows = sIds.filter((id, i) => normBin(binCol[i]) === bin && getRefId(dyeCol[i]) !== c.dyeId && Number(qCol[i]) > 0).sort().join(',');
+      const thenRows = String(c.suggestedBinRows || '').split(',').filter(Boolean).filter(id => {
+        const i = sIds.indexOf(Number(id)); return i >= 0 && Number(qCol[i]) > 0; }).sort().join(',');
+      if (nowRows !== thenRows && nowRows.split(',').length > thenRows.split(',').length) {
+        showToast(`${bin} changed on the other computer — working out the bin again. Tap Put away once more.`);
+        if (lastRecord) await loadForRecipe(lastRecord);
+        return;
+      }
+    }
 
     if (existingId === null) {
       const result = await grist.docApi.applyUserActions([
@@ -1962,7 +1982,9 @@ grist.ready({
   requiredAccess: 'full'
 });
 
+let lastRecord = null;
 grist.onRecord((record) => {
+  lastRecord = record;
   sessionPots = [];
   paOpen = false;
   loadForRecipe(record);
