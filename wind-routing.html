@@ -1331,8 +1331,13 @@ function lineIdOfKey(key) { return /^L\d+$/.test(key || '') ? Number(key.slice(1
 function photoBadge(lineId, withBtn) {
   const L = S.photos && lineId ? S.photos.line(lineId) : null;
   if (!L || L.state === 'none') return '';
-  const btn = withBtn && L.state === 'needed'
-    ? ` <button class="glove ghost" style="padding:2px 8px;font-size:10px" onclick="event.stopPropagation(); pickPhoto(${lineId})">&#128444; pick photo</button>`
+  const btn = !withBtn ? ''
+    : L.state === 'needed'
+      ? ` <button class="glove ghost" style="padding:2px 8px;font-size:10px" onclick="event.stopPropagation(); pickPhoto(${lineId})">&#128444; pick photo</button>`
+    // Already picked (or "already have one"): still changeable until it ships,
+    // e.g. after a tweak to the photo or a better match turns up.
+    : (L.state === 'done' || L.state === 'skip')
+      ? ` <button class="glove ghost" style="padding:2px 8px;font-size:10px" onclick="event.stopPropagation(); pickPhoto(${lineId}, true)" title="Pick a different photo, or take this one back">&#128444; change photo</button>`
       : '';
   return SSPhotos.lineBadge(L) + btn;
 }
@@ -1358,19 +1363,62 @@ async function loadPhotoRows() {
   if (photoRows) return photoRows;
   const t = await grist.docApi.fetchTable('Product_Photos');
   const c = k => columnAsArray(t, k);
-  photoRows = (t.id || []).map((id, i) => ({
+  photoAll = (t.id || []).map((id, i) => ({
     id, recipe: getRefId(c('Recipe')[i]), name: c('Colorway_Name')[i] || '', url: c('Nextcloud_URL')[i] || '',
     file: c('Source_Filename')[i] || '', status: String(c('Status')[i] || ''), fav: !!c('Is_Favorite')[i],
     date: Number(c('Lot_Date')[i]) || 0, fiber: c('Fiber_Type')[i] || '',
-  })).filter(p => p.url && p.file && !/reject/i.test(p.status));
+  }));
+  photoRows = photoAll.filter(p => p.url && p.file && !/reject/i.test(p.status));
   return photoRows;
 }
+let photoAll = [];
+/* Photos already shared to this line's order for this colourway (and fibre). */
+async function lineShares(L) {
+  await loadPhotoRows();
+  const t = await grist.docApi.fetchTable('Photo_Shares').catch(() => null);
+  if (!t) return [];
+  const fib = String(L.fiber || '').trim().toLowerCase(), nm = bareName(L.name);
+  const byId = {}; photoAll.forEach(p => { byId[p.id] = p; });
+  return (t.id || []).map((id, i) => ({
+    shareId: id, wo: getRefId(columnAsArray(t, 'Work_Order')[i]), photo: byId[getRefId(columnAsArray(t, 'Photo')[i])],
+    dest: String(columnAsArray(t, 'Dest_Path')[i] || ''),
+  })).filter(x => x.wo === L.woId && x.photo && (
+    (L.recipeId && x.photo.recipe === L.recipeId) ||
+    (nm && bareName(x.photo.name) === nm && (!fib || !x.photo.fiber || String(x.photo.fiber).trim().toLowerCase() === fib))));
+}
+const UNSHARE_HOOK = 'https://squirrelystash.app.n8n.cloud/webhook/unshare-photo';
+async function unshareOne(x) {
+  const r = await fetch(UNSHARE_HOOK, { method: 'POST', headers: await SSSettings.hookHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ share_id: x.shareId, dest_path: x.dest }) });
+  if (!r.ok) throw new Error('unshare-photo returned ' + r.status);
+}
+/* Take the picked photo back: out of the customer's folder, and the line
+   asks for a photo again. Two taps. */
+let undoArmed = null;
+async function undoPhoto(lineId, btn) {
+  if (undoArmed !== lineId) { undoArmed = lineId; btn.textContent = 'Tap again — remove it from their folder'; btn.style.background = '#8B3A2A'; btn.style.color = '#fff';
+    setTimeout(() => { if (undoArmed === lineId) { undoArmed = null; btn.textContent = 'Undo — take the photo back'; btn.style.background = ''; btn.style.color = ''; } }, 4000); return; }
+  undoArmed = null;
+  const L = S.photos && S.photos.line(lineId); if (!L) return;
+  btn.disabled = true;
+  try {
+    const shares = await lineShares(L);
+    for (const x of shares) await unshareOne(x);
+    if (S.photos.hasCol) await SSPhotos.setLines(grist.docApi, [lineId], '');
+    const box = document.getElementById('photoPick'); if (box) box.remove();
+    showToast(shares.length ? `Photo of ${L.name} taken back — pick a new one when ready` : `${L.name} set back to "photo wanted"`);
+    await loadEverything();
+  } catch (e) { console.error(e); btn.disabled = false; showToast('Could not take it back — try Photo Gallery'); }
+}
 const bareName = s => String(s || '').toUpperCase().replace(/^.*?-\s+/, '').replace(/[^A-Z0-9]/g, '');
-async function pickPhoto(lineId) {
+async function pickPhoto(lineId, change) {
   const L = S.photos && S.photos.line(lineId);
   if (!L) return;
-  let rows;
-  try { rows = await loadPhotoRows(); } catch (e) { console.error(e); showToast('Could not load photos'); return; }
+  let rows, current = [];
+  try { rows = await loadPhotoRows(); if (change) current = await lineShares(L); } catch (e) { console.error(e); showToast('Could not load photos'); return; }
+  pickPhoto.change = change ? lineId : null;
+  pickPhoto.current = current;
+  const curIds = new Set(current.map(x => x.photo.id));
   const nm = bareName(L.name);
   // Only this line's fibre: an FF photo is a different product from an E one.
   const fiber = String(L.fiber || '').trim().toLowerCase();
@@ -1385,15 +1433,20 @@ async function pickPhoto(lineId) {
   box.onclick = e => { if (e.target === box) box.remove(); };
   box.innerHTML = `<div style="background:#fff;border-radius:10px;padding:14px;max-width:760px;width:100%">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-      <strong>&#128444; ${esc(L.name)} — tap the photo that matches what you wound</strong>
+      <strong>&#128444; ${esc(L.name)} — ${change ? 'tap a different photo to swap it in' : 'tap the photo that matches what you wound'}</strong>
       <button class="glove ghost" onclick="document.getElementById('photoPick').remove()">close</button></div>
     ${list.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px">
-      ${list.map(p => `<button onclick="sharePicked(${lineId}, ${p.id}, this)" style="border:2px solid ${p.fav ? '#D4A017' : '#E8DFD4'};border-radius:8px;padding:4px;background:#FAF7F2;cursor:pointer;text-align:left">
+      ${list.map(p => curIds.has(p.id)
+        ? `<div style="border:3px solid #2A6B6B;border-radius:8px;padding:4px;background:#EEF4F2;text-align:left">
+        <img src="${esc(p.url)}" loading="lazy" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:5px;background:#eee" alt="">
+        <div style="font-size:10px;color:#2A6B6B;margin-top:3px;font-weight:700">&#10003; sent to them now</div></div>`
+        : `<button onclick="sharePicked(${lineId}, ${p.id}, this)" style="border:2px solid ${p.fav ? '#D4A017' : '#E8DFD4'};border-radius:8px;padding:4px;background:#FAF7F2;cursor:pointer;text-align:left">
         <img src="${esc(p.url)}" loading="lazy" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:5px;background:#eee" alt="">
         <div style="font-size:10px;color:#6B5E52;margin-top:3px">${p.fav ? '&#9733; ' : ''}${esc(p.fiber)}${p.date ? ' · ' + esc(fmtDate(p.date)) : ''}</div></button>`).join('')}</div>`
       : `<div class="empty-state" style="padding:20px">No ${esc(L.fiber ? L.fiber.replace(/\b\w/g, c => c.toUpperCase()).replace(/^Ff /, 'FF ') : '')} photos of ${esc(L.name)} yet.</div>`}
     ${otherN && pickPhoto.allFibers !== lineId ? `<div style="margin-top:8px"><button class="glove ghost" onclick="pickPhoto.allFibers = ${lineId}; document.getElementById('photoPick').remove(); pickPhoto(${lineId})">Show ${otherN} photo${otherN === 1 ? '' : 's'} of other fibres</button></div>` : ''}
-    <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end">
+    <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+      ${change ? `<button class="glove ghost" onclick="undoPhoto(${lineId}, this)" title="Remove the photo from their folder; the colourway asks for a photo again">Undo — take the photo back</button>` : ''}
       <button class="glove" onclick="document.getElementById('photoPick').remove(); setAsidePhoto(${lineId})">None match — Needs photo (best spool to command)</button></div>
   </div>`;
   document.body.appendChild(box);
@@ -1410,9 +1463,17 @@ async function sharePicked(lineId, photoId, el) {
       body: JSON.stringify({ photo_id: p.id, work_order_id: L.woId, source_filename: p.file, source_path: p.url,
         vendor_code: w.customerCode, order_number: w.orderNumber, colorway_name: p.name }) });
     if (!r.ok) throw new Error('share-photo returned ' + r.status);
+    // Swapping: the new one is in their folder now, so take the old one(s) out.
+    let swapped = 0;
+    if (pickPhoto.change === lineId) {
+      for (const x of (pickPhoto.current || [])) {
+        if (x.photo.id === p.id) continue;
+        try { await unshareOne(x); swapped++; } catch (e) { console.warn('old photo left in folder', e); }
+      }
+    }
     if (L.status) await SSPhotos.setLines(grist.docApi, [lineId], SSPhotos.DONE);
     const box = document.getElementById('photoPick'); if (box) box.remove();
-    showToast(`Photo of ${L.name} sent to ${w.customerCode} — order ${w.orderNumber}`);
+    showToast(swapped ? `Photo of ${L.name} swapped — the old one is out of ${w.customerCode}'s folder` : `Photo of ${L.name} sent to ${w.customerCode} — order ${w.orderNumber}`);
     await loadEverything();
     // First share makes the order's folder; make its link while we're here.
     const o = S.photos && S.photos.order(L.woId);
