@@ -97,6 +97,8 @@ const WEBHOOK_URL = 'https://squirrelystash.app.n8n.cloud/webhook/vendor-setup';
 const TIMEOUT_MS = 120000;
 const PREVIEW_URL = 'https://squirrelystash.app.n8n.cloud/webhook/vendor-preview';
 const PREVIEW_EMAIL = 'piobma.com@proton.me';
+const PRIVATE_URL = 'https://squirrelystash.app.n8n.cloud/webhook/vendor-private';
+const PRIVATE_SCOPES = ['Customer Reserved', 'One-off', 'Custom Retail', 'Retail Custom'];
 const BATCH = 4;
 const TEMPLATE_KEY = 'Vendor_Lock_Template_Code';
 const REQUIRED_TAGS_KEY = 'Vendor_Required_Tags';
@@ -648,6 +650,92 @@ function vendorLinks(v) {
   return `<div class="links">${a.map(([l, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(l)} ↗</a>`).join('')}</div>`;
 }
 
+
+/* ── Private products ─────────────────────────────────────────────────────
+   Finds vendor-store products every vendor can see that shouldn't be there:
+   (1) SKU matches a Grist recipe reserved for / made once for someone who is NOT a wholesale vendor;
+   (2) tagged Vendor-XXX for a code with no lock. "Make private" adds Vendor-PRIVATE (hidden, locked
+   collection) and unpublishes it from the Online Store. Both are undone in Shopify if needed. */
+S.priv = { rows: null, scanned: 0, okPrivate: 0, checked: '', busy: false, armed: '', msg: null };
+
+async function privatePayload() {
+  const [R, C] = await Promise.all([grist.docApi.fetchTable('Recipes'), grist.docApi.fetchTable('Customers')]);
+  const cust = {};
+  (C.id || []).forEach((id, i) => { cust[id] = { name: col(C, 'Customer_Name')[i], type: col(C, 'Type')[i] }; });
+  const priv = [], all = [];
+  (R.id || []).forEach((id, i) => {
+    const sku = String(col(R, 'SKU_Base')[i] || '').trim().toUpperCase();
+    const c = cust[col(R, 'Linked_Customer')[i]];
+    const scope = col(R, 'Recipe_Scope')[i], name = String(col(R, 'Recipe_Name')[i] || '');
+    if (sku) all.push(sku);
+    if (!PRIVATE_SCOPES.includes(scope) || !c || c.type === VENDOR_TYPE || col(R, 'Status')[i] === 'Archived') return;
+    const m = sku.match(/^(FFN|FFC|EN)_/);
+    priv.push({ sku, root: m ? m[0] + name.toUpperCase().replace(/[^A-Z0-9]/g, '') : '', recipe: name, customer: c.name, scope });
+  });
+  const privSkus = new Set(priv.map(p => p.sku));
+  return { private: priv, public_skus: [...new Set(all.filter(x => !privSkus.has(x)))],
+    vendors: S.vendors.map(v => ({ code: v.code, name: v.name, locked: !!v.lock_id })) };
+}
+
+async function privateCall(body) {
+  const res = await fetch(PRIVATE_URL, { method: 'POST', cache: 'no-store',
+    headers: await SSSettings.hookHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
+  const txt = await res.text();
+  if (!res.ok) throw new Error(res.status === 404 ? 'the vendor-private workflow is not active in n8n' : `n8n answered ${res.status}: ${txt.slice(0, 200)}`);
+  return JSON.parse(txt);
+}
+
+async function checkPrivate(quiet) {
+  if (S.priv.busy) return;
+  S.priv.busy = true; S.priv.armed = ''; if (!quiet) S.priv.msg = null; render();
+  try {
+    const d = await privateCall(Object.assign({ action: 'check' }, await privatePayload()));
+    if (!d.ok) throw new Error((d.errors || []).join('; ') || 'check failed');
+    Object.assign(S.priv, { rows: d.rows || [], scanned: d.scanned, okPrivate: d.okPrivate, checked: new Date().toLocaleString() });
+  } catch (e) { S.priv.msg = { kind: 'bad', text: 'Could not check the store: ' + ((e && e.message) || e) }; }
+  finally { S.priv.busy = false; render(); }
+}
+
+async function makePrivate(ids, key) {
+  if (S.priv.busy || !ids.length) return;
+  if (S.priv.armed !== key) { S.priv.armed = key; render();
+    setTimeout(() => { if (S.priv.armed === key) { S.priv.armed = ''; render(); } }, 4000); return; }
+  S.priv.busy = true; S.priv.armed = ''; render();
+  try {
+    const d = await privateCall({ action: 'fix', product_ids: ids });
+    if (!d.ok) throw new Error((d.errors || []).join('; ') || 'Shopify did not save it');
+    S.priv.msg = { kind: 'good', text: `${d.fixed} product${d.fixed === 1 ? '' : 's'} hidden: tagged Vendor-PRIVATE and taken off the Online Store.` };
+  } catch (e) { S.priv.msg = { kind: 'bad', text: 'Not changed: ' + ((e && e.message) || e) }; }
+  finally { S.priv.busy = false; }
+  await checkPrivate(true);
+}
+
+function privatePanel() {
+  const P = S.priv, rows = P.rows || [], dis = P.busy || S.busy ? 'disabled' : '';
+  const row = r => {
+    const key = 'p' + r.legacy;
+    return `<div class="card ${r.visible ? 'bad' : 'warn'}"><div class="card-top">
+      <span class="name">${esc(r.title)}</span><span class="code-tag">${esc(r.skus.join(', ') || 'no SKU')}</span>
+      <span class="badge ${r.visible ? 'bad' : 'warn'}">${r.visible ? 'Vendors can see it' : r.onOnlineStore ? 'On website (not active)' : 'Off website, no tag'}</span>
+      <span class="spacer"></span>
+      <a class="btn tiny secondary" href="${esc(SHOP_ADMIN)}/products/${esc(r.legacy)}" target="_blank" rel="noopener">Open in Shopify ↗</a>
+      <button class="btn tiny ${P.armed === key ? 'danger' : ''}" ${dis} onclick="makePrivate(['${esc(r.id)}'], '${key}')">${P.armed === key ? 'Tap again to hide' : 'Make private'}</button>
+    </div><div class="hint" style="margin-top:4px">${esc(r.why)}${r.hasPrivateTag ? ' · already tagged Vendor-PRIVATE' : ''}</div></div>`;
+  };
+  return `<div class="panel">
+    <h2>Private products</h2>
+    <div class="hint">Custom and one-off colourways for people who aren't wholesale vendors, plus anything tagged for a vendor code with no lock. <b>Make private</b> tags it Vendor-PRIVATE (a locked collection no one can open) and takes it off the Online Store.</div>
+    ${P.msg ? `<div class="banner ${P.msg.kind}" style="margin-top:8px">${esc(P.msg.text)}</div>` : ''}
+    <div class="bar">
+      <button class="btn" ${dis} onclick="checkPrivate()">${P.busy ? 'Working…' : 'Check store'}</button>
+      ${rows.length > 1 ? `<button class="btn ${P.armed === 'all' ? 'danger' : 'secondary'}" ${dis} onclick="makePrivate(${esc(JSON.stringify(rows.map(r => r.id)))}, 'all')">${P.armed === 'all' ? 'Tap again to hide all ' + rows.length : 'Make all private'}</button>` : ''}
+      <span class="grow"></span>
+      ${P.checked ? `<span class="hint">${P.scanned} products checked ${esc(P.checked)}${P.okPrivate ? ` · ${P.okPrivate} already private` : ''}</span>` : ''}
+    </div>
+    ${P.rows === null ? '' : rows.length ? rows.map(row).join('') : '<div class="empty">Nothing exposed — every custom or one-off product is private.</div>'}
+  </div>`;
+}
+
 function render() {
   const app = document.getElementById('app');
   if (S.error) { app.innerHTML = `<div class="banner bad">Could not read Customers: ${esc(S.error)}</div>`; return; }
@@ -698,7 +786,8 @@ function render() {
         `<span class="stat ${S.filter === k ? 'on' : ''}" onclick="setFilter('${k}')">${l} ${counts[k]}</span>`).join('')}
     </div>
     ${list.length ? list.map(vendorCard).join('') : '<div class="empty">Nothing here.</div>'}
-  </div>`;
+  </div>
+  ${privatePanel()}`;
   renderFormHints();
 }
 
