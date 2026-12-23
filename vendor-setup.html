@@ -95,6 +95,8 @@ input.code { font-family: 'DM Mono', monospace; text-transform: uppercase; lette
 <script>
 const WEBHOOK_URL = 'https://squirrelystash.app.n8n.cloud/webhook/vendor-setup';
 const TIMEOUT_MS = 120000;
+const PREVIEW_URL = 'https://squirrelystash.app.n8n.cloud/webhook/vendor-preview';
+const PREVIEW_EMAIL = 'piobma.com@proton.me';
 const BATCH = 4;
 const TEMPLATE_KEY = 'Vendor_Lock_Template_Code';
 const REQUIRED_TAGS_KEY = 'Vendor_Required_Tags';
@@ -484,6 +486,28 @@ async function addVendor() {
 
 const byId = id => S.vendors.find(v => v.id === id);
 function checkOne(id) { run('check', [byId(id)]); }
+
+/* Preview: retags the one test account (piobma.com@proton.me) so it sees exactly what this vendor sees.
+   Log in as that account in a private window. Switching to another vendor removes the old vendor's tags. */
+async function previewAs(id) {
+  const v = byId(id);
+  if (S.busy || !v || !v.code) return;
+  S.busy = true; S.banner = { kind: '', text: `Setting the preview account to ${v.name}…` }; render();
+  try {
+    const res = await fetch(PREVIEW_URL, { method: 'POST', cache: 'no-store',
+      headers: await SSSettings.hookHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ code: v.code, name: v.name, required_tags: requiredTags(),
+        fiber_tags: (v.fibers || []).map(f => fiberMap()[f]).filter(Boolean) }) });
+    const txt = await res.text();
+    if (!res.ok) throw new Error(res.status === 404 ? 'the vendor-preview workflow is not active in n8n' : `n8n answered ${res.status}: ${txt.slice(0, 200)}`);
+    const d = JSON.parse(txt);
+    if (!d.ok) throw new Error((d.errors || []).join('; ') || 'Shopify did not save the tags');
+    S.previewCode = v.code;
+    S.banner = { kind: 'good', text: `Preview account now sees what ${v.name} sees. Log in as ${PREVIEW_EMAIL} in a private window (or reload if already logged in). Tags: ${(d.tags || []).join(', ')}` };
+  } catch (e) {
+    S.banner = { kind: 'bad', text: 'Preview not set: ' + ((e && e.message) || e) };
+  } finally { S.busy = false; render(); }
+}
 function setupOne(id) { run('setup', [byId(id)]); }
 function fixPart(id, part) {
   const v = byId(id);
@@ -590,6 +614,7 @@ function vendorCard(v) {
       <span class="spacer"></span>
       ${fixable ? `<button class="btn tiny" ${S.busy ? 'disabled' : ''} onclick="fixAll(${v.id})">Fix all</button>` : ''}
       ${st === 'none' || st === 'bad' ? `<button class="btn tiny secondary" ${S.busy || noCode ? 'disabled' : ''} onclick="setupOne(${v.id})" title="Creates whatever is missing; never changes what exists">Set up</button>` : ''}
+      <button class="btn tiny secondary" ${S.busy || noCode ? 'disabled' : ''} onclick="previewAs(${v.id})" title="Sets the test account ${PREVIEW_EMAIL} to see what this vendor sees">${S.previewCode === v.code ? '👁 Previewing' : '👁 Preview as'}</button>
       <button class="btn tiny secondary" ${S.busy || noCode ? 'disabled' : ''} onclick="checkOne(${v.id})">Check</button>
     </div>${vendorLinks(v)}${fiberRow(v)}${body}</div>`;
 }
