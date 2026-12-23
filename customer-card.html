@@ -435,7 +435,9 @@ async function loadAll() {
   S.customers = ids.map((id, i) => {
     const vals = {};
     FIELDS.forEach(f => { vals[f.key] = S.cols[f.key] ? columnAsArray(custT, S.cols[f.key])[i] : null; });
-    return { id, vals };
+    // Preview Store is a formula column (link that retags the test account); read-only, not a FIELD.
+    const pv = custT.Preview_Store ? custT.Preview_Store[i] : null;
+    return { id, vals, preview: typeof pv === 'string' ? pv : null };
   }).sort((a, b) => String(a.vals.name || '').localeCompare(String(b.vals.name || '')));
 
   // Type filter options come from the data, not a hardcoded list.
@@ -929,6 +931,8 @@ function renderDetail() {
                  : `<span class="quick-link off">No photo folder link</span>`}
       ${email ? `<a class="quick-link" href="mailto:${esc(email)}">Email ${esc(val('contact') || '')} ↗</a>`
               : `<span class="quick-link off">No email</span>`}
+      ${(() => { const m = String(c.preview || '').match(/https:\/\/\S+$/);
+        return m ? `<a class="quick-link" href="${esc(m[0])}" target="_blank" rel="noopener" title="Sets the test account piobma.com@proton.me to see what this vendor sees, then opens the store login">👁 Preview store as them ↗</a>` : ''; })()}
     </div>
 
     ${blocksHtml}
