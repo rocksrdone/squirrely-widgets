@@ -104,6 +104,11 @@ const FIBER_TAGS_KEY = 'Vendor_Fiber_Tags';
    Name = business name split (last word = last name), like when the customer was made.
    Address = the ship-to fields; city is Ship_City_State_Zip minus the state and zip. Blank = leave Shopify alone. */
 const US_STATES = {AL:'Alabama',AK:'Alaska',AZ:'Arizona',AR:'Arkansas',CA:'California',CO:'Colorado',CT:'Connecticut',DE:'Delaware',DC:'District of Columbia',FL:'Florida',GA:'Georgia',HI:'Hawaii',ID:'Idaho',IL:'Illinois',IN:'Indiana',IA:'Iowa',KS:'Kansas',KY:'Kentucky',LA:'Louisiana',ME:'Maine',MD:'Maryland',MA:'Massachusetts',MI:'Michigan',MN:'Minnesota',MS:'Mississippi',MO:'Missouri',MT:'Montana',NE:'Nebraska',NV:'Nevada',NH:'New Hampshire',NJ:'New Jersey',NM:'New Mexico',NY:'New York',NC:'North Carolina',ND:'North Dakota',OH:'Ohio',OK:'Oklahoma',OR:'Oregon',PA:'Pennsylvania',RI:'Rhode Island',SC:'South Carolina',SD:'South Dakota',TN:'Tennessee',TX:'Texas',UT:'Utah',VT:'Vermont',VA:'Virginia',WA:'Washington',WV:'West Virginia',WI:'Wisconsin',WY:'Wyoming'};
+const COUNTRY_CODES = { 'united states': 'US', 'united states of america': 'US', 'usa': 'US', 'us': 'US', 'america': 'US',
+  'canada': 'CA', 'united kingdom': 'GB', 'uk': 'GB', 'great britain': 'GB', 'england': 'GB', 'australia': 'AU', 'new zealand': 'NZ',
+  'germany': 'DE', 'france': 'FR', 'spain': 'ES', 'italy': 'IT', 'netherlands': 'NL', 'poland': 'PL', 'japan': 'JP',
+  'south korea': 'KR', 'korea': 'KR', 'thailand': 'TH', 'mexico': 'MX', 'switzerland': 'CH', 'austria': 'AT', 'belgium': 'BE',
+  'denmark': 'DK', 'sweden': 'SE', 'norway': 'NO', 'finland': 'FI', 'ireland': 'IE', 'portugal': 'PT', 'czechia': 'CZ', 'czech republic': 'CZ' };
 function e164(p) {
   const s = String(p || '').trim(); if (!s) return '';
   const d = s.replace(/\D/g, '');
@@ -121,9 +126,12 @@ function contactFromRow(t, i) {
   const out = { firstName: sp.first, lastName: sp.last, email: g('Email'), phone: e164(g('Phone')) };
   const a1 = g('Ship_Addr1');
   if (a1) {
-    const country = (g('Ship_Country').match(/^([A-Z]{2})\b/) || [])[1] || '';
+    // Country: "US — United States" (the Choice format), or just "United States" / "USA" typed in.
+    const rawC = g('Ship_Country');
+    const country = (rawC.match(/^([A-Z]{2})\b/) || [])[1] || COUNTRY_CODES[rawC.toLowerCase().replace(/[^a-z ]/g, '').trim()] || '';
     const state = g('Ship_State').toUpperCase(), zip = g('Ship_Zip');
-    let city = g('Ship_City_State_Zip');
+    // City: the Ship_City field when it's filled in; otherwise cut it out of Ship_City_State_Zip.
+    let city = g('Ship_City') || g('Ship_City_State_Zip');
     if (zip) city = city.replace(new RegExp('\\s*' + zip.replace(/[-]/g, '\\-') + '[-\\d]*\\s*$'), '');
     city = city.replace(/[-\d]{4,}\s*$/, '').trim().replace(/,\s*$/, '');
     if (state) city = city.replace(new RegExp('[,\\s]+(' + state + (US_STATES[state] ? '|' + US_STATES[state] : '') + ')\\s*$', 'i'), '').trim();
