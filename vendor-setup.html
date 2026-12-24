@@ -691,7 +691,7 @@ async function checkPrivate(quiet) {
   try {
     const d = await privateCall(Object.assign({ action: 'check' }, await privatePayload()));
     if (!d.ok) throw new Error((d.errors || []).join('; ') || 'check failed');
-    Object.assign(S.priv, { rows: d.rows || [], scanned: d.scanned, okPrivate: d.okPrivate, checked: new Date().toLocaleString() });
+    Object.assign(S.priv, { rows: d.rows || [], summary: d.summary || null, untagged: d.openUntagged || [], scanned: d.scanned, okPrivate: d.okPrivate, checked: new Date().toLocaleString() });
   } catch (e) { S.priv.msg = { kind: 'bad', text: 'Could not check the store: ' + ((e && e.message) || e) }; }
   finally { S.priv.busy = false; render(); }
 }
@@ -708,6 +708,20 @@ async function makePrivate(ids, key) {
   } catch (e) { S.priv.msg = { kind: 'bad', text: 'Not changed: ' + ((e && e.message) || e) }; }
   finally { S.priv.busy = false; }
   await checkPrivate(true);
+}
+
+
+function summaryLine(P) {
+  const m = P.summary, own = m.ownVendor || {}, bc = m.byCollection || {};
+  const nameOf = c => (S.vendors.find(v => v.code === c) || {}).name || c;
+  const owners = Object.keys(own).sort((a, b) => own[b] - own[a]);
+  const cols = Object.keys(bc).filter(c => !/new products|in-stock/i.test(c)).map(c => `${bc[c]} ${esc(c)}`).join(' + ');
+  return `<div class="hint" style="margin:10px 0 4px;line-height:1.6">
+    <b>Every vendor can find ${m.openToAll}</b>${cols ? ` (${cols})` : ''}, plus their own.
+    ${owners.length ? `Own products: ${owners.map(c => `${esc(nameOf(c))} ${own[c]}`).join(' · ')}.` : ''}
+    Hidden: ${P.okPrivate} private, ${m.draft} draft${m.offWebsite - P.okPrivate > 0 ? `, ${m.offWebsite - P.okPrivate} off the website` : ''}.
+    ${m.openToAll - m.openAllTagged > 0 ? `<br><span class="bad">${m.openToAll - m.openAllTagged} open product(s) are missing the Vendor-All tag: ${(P.untagged || []).map(u => esc(u.title)).join(', ')}</span>` : ''}
+  </div>`;
 }
 
 function privatePanel() {
@@ -732,6 +746,7 @@ function privatePanel() {
       <span class="grow"></span>
       ${P.checked ? `<span class="hint">${P.scanned} products checked ${esc(P.checked)}${P.okPrivate ? ` · ${P.okPrivate} already private` : ''}</span>` : ''}
     </div>
+    ${P.summary ? summaryLine(P) : ''}
     ${P.rows === null ? '' : rows.length ? rows.map(row).join('') : '<div class="empty">Nothing exposed — every custom or one-off product is private.</div>'}
   </div>`;
 }
