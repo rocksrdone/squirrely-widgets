@@ -180,6 +180,30 @@ body { margin: 0; font-family: Helvetica, Arial, sans-serif; color: #000; backgr
 .pl-hdr .stats b { font-size: 15px; }
 .pl-lede { font-size: 11px; color: #555; margin: 6px 0 12px; line-height: 1.45; }
 
+/* ── Simple pull: one line per jar/powder — tick · dye · where it goes ── */
+.sp-cols { column-count: 2; column-gap: .32in; }
+.sp-grp { break-inside: avoid; page-break-inside: avoid; margin: 0 0 10px; }
+.sp-gh { display: flex; align-items: baseline; border-bottom: 2px solid #000; padding-bottom: 2px; margin-bottom: 1px; }
+.sp-gh .bin { font-size: 16px; font-weight: bold; letter-spacing: .5px; }
+.sp-gh .sub { font-size: 9px; color: #555; margin-left: 6px; }
+.sp-gh .ct { margin-left: auto; font-size: 9.5px; color: #555; }
+.sp-ln { display: flex; align-items: center; gap: 6px; padding: 3px 0; border-bottom: 1px solid #DDD5CE; font-size: 11.5px; }
+.sp-ln:last-child { border-bottom: none; }
+.sp-ln .cb { flex: none; width: 13px; height: 13px; border: 1.6px solid #000; }
+.sp-ln .nm { flex: 1 1 auto; min-width: 0; font-weight: 600; }
+.sp-ln .nm .br { font-weight: normal; font-size: 9.5px; border: 1px solid #000; border-radius: 2px; padding: 0 2px; margin-left: 3px; }
+.sp-ln .fl { font-size: 8.5px; font-weight: bold; border: 1px solid #000; padding: 0 3px; border-radius: 2px; white-space: nowrap; }
+.sp-ln .fl.hot { background: #000; color: #fff; }
+.sp-ln .to { flex: none; font-family: 'DM Mono', monospace; font-weight: bold; font-size: 12.5px; border: 1.6px solid #000;
+  border-radius: 2px; padding: 0 4px; white-space: nowrap; }
+.sp-ln.pw { flex-wrap: wrap; }
+.sp-ln.pw .nm { flex: 1 1 40%; }
+.sp-ln .tos { flex: 0 1 auto; margin-left: auto; text-align: right; font-family: 'DM Mono', monospace; font-weight: bold; font-size: 11px; line-height: 1.5; }
+.sp-ln .tos span { border: 1.4px solid #000; border-radius: 2px; padding: 0 3px; margin-left: 3px; white-space: nowrap; }
+.sp-ln.skip { color: #777; }
+.sp-ln.skip .to { border-style: dashed; }
+.sp-key { font-size: 10px; margin: 4px 0 10px; }
+.sp-key b { border: 1px solid #000; padding: 0 3px; border-radius: 2px; }
 .pl-grp { margin-bottom: 13px; page-break-inside: avoid; }
 .pl-grp .gh { display: flex; align-items: baseline; border-bottom: 2px solid #000; padding-bottom: 3px; }
 .pl-grp .gh .bin { font-size: 17px; font-weight: bold; letter-spacing: 1px; }
@@ -1790,7 +1814,12 @@ function pl_putaway(B) {
 }
 
 function pl_manifest(b) {
-  const items = b.manifest.map(m => {
+  const seenM = new Set();
+  const uniq = b.manifest.filter(m => {
+    const k = m.kind + '|' + (m.dye ? m.dye.id : (m.comp && (m.comp.rawName || m.comp.full)) || '') + '|' + (m.viaMix || '');
+    if (seenM.has(k)) return false; seenM.add(k); return true;
+  });
+  const items = uniq.map(m => {
     // Powder BY DESIGN — no jar has ever existed for this dye, so nobody should
     // go looking in a bin for one.
     if (m.kind === 'powder') return `<li><span class="mf-back none">\u2014</span><b>${dyeWithBrand(m.dye)}</b> <em>powder${m.viaMix ? ' \u2014 for ' + esc(m.viaMix) : ' \u2014 no jar'}</em></li>`;
@@ -1804,8 +1833,8 @@ function pl_manifest(b) {
     if (!cl.jar) return `<li><span class="mf-back new">NEW</span><b>${dyeWithBrand(m.dye)}</b><em>${cl.isMix ? 'mix from its ingredients' : 'mix from powder'}</em></li>`;
     // Already physically in a prep bin: nothing to fetch for this slot.
     if (cl.placed && cl.placed === b.stage) return `<li class="fyi"><span class="mf-back ok">\u2713</span><b>${dyeWithBrand(m.dye)}</b> <em>already in this bin</em></li>`;
-    if (cl.placed) return `<li class="skip"><span class="mf-back skip">SKIP</span><b>${dyeWithBrand(m.dye)}</b> <em>don\u2019t pull \u2014 already in <b>${esc(cl.placed)}</b></em></li>`;
-    if (cl.owner !== b) return `<li class="skip"><span class="mf-back skip">SKIP</span><b>${dyeWithBrand(m.dye)}</b> <em>don\u2019t pull \u2014 the jar goes in <b>${esc(cl.owner.stage || '?')}</b> (shared)</em></li>`;
+    if (cl.placed) return `<li class="skip"><span class="mf-back skip">SKIP</span><b>${dyeWithBrand(m.dye)}</b> <em>\u2192 in <b>${esc(spCode(cl.placed))}</b></em></li>`;
+    if (cl.owner !== b) return `<li class="skip"><span class="mf-back skip">SKIP</span><b>${dyeWithBrand(m.dye)}</b> <em>\u2192 goes in <b>${esc(spCode(cl.owner.stage))}</b></em></li>`;
     const from = cl.jar.bin
       ? cl.jar.bin.code + (cl.jar.bin.legacy ? ' (' + cl.jar.bin.legacy + ')' : '')
       : 'no bin recorded';
@@ -1885,6 +1914,33 @@ function pl_powderLine(e) {
 
 // leadBreak: whether tag/sheet pages precede us. Without it the first pull page
 // carries a forced break with nothing before it, and the PDF opens on a blank.
+
+/* ── Simple pull lines ─────────────────────────────────────────────────── */
+// "P-A1 front" → "P-A1" / "P-A1 back" → "P-A1 B": the chip is read across a room.
+function spCode(stage) { const m = String(stage || '').match(/^(P-[A-Z]\d+)\s*(back)?/i); return m ? m[1] + (m[2] ? ' B' : '') : (stage || '?'); }
+function spBrand(d) { return d.brand ? `<span class="br">${esc(d.brand)}</span>` : ''; }
+function sp_group(title, sub, lines) {
+  return `<div class="sp-grp"><div class="sp-gh"><span class="bin">${esc(title)}</span>${sub ? `<span class="sub">${esc(sub)}</span>` : ''}<span class="ct">${lines.length}</span></div>${lines.join('')}</div>`;
+}
+function sp_jar(p) {
+  const cl = p.claim, jar = p.jar, fl = [];
+  if (jar.expired || cl.short) fl.push('<span class="fl hot">+ POWDER</span>');
+  if (cl.dupes) fl.push('<span class="fl hot">2 JARS — TAKE NEWEST</span>');
+  else if (jar.qty > 0 && jar.qty <= 5) fl.push('<span class="fl">LOW</span>');
+  return `<div class="sp-ln"><span class="cb"></span><span class="nm">${esc(cl.dye.name)}${spBrand(cl.dye)}</span>${fl.join('')}<span class="to">${esc(spCode(cl.owner.stage))}</span></div>`;
+}
+function sp_inBin(p) {
+  const cl = p.claim;
+  return `<div class="sp-ln skip"><span class="nm">${esc(cl.dye.name)}${spBrand(cl.dye)}</span><span class="to">in ${esc(spCode(cl.placed))}</span></div>`;
+}
+function sp_powder(e) {
+  const hot = [...e.whys].filter(w => w !== 'recipe' && w !== 'mix');
+  const fl = hot.length ? `<span class="fl hot">${esc(hot.map(w => ({ nojar: 'NO JAR', remake: 'REMAKE', short: 'JAR SHORT' }[w] || w)).join(' · '))}</span>` : '';
+  const seen = new Set(), to = [];
+  e.dests.forEach(b => { const c = spCode(b.stage); if (!seen.has(c)) { seen.add(c); to.push(`<span>${esc(c)}</span>`); } });
+  return `<div class="sp-ln pw"><span class="cb"></span><span class="nm">${esc(e.dye.name)}${spBrand(e.dye)}</span>${fl}<span class="tos">${to.join('')}</span></div>`;
+}
+
 function renderPull(printable, leadBreak) {
   const B = buildPull(printable);
   if (!B) return { html: '', warn: [] };
@@ -1898,49 +1954,42 @@ function renderPull(printable, leadBreak) {
 
   let body = '';
   B.binGroups.forEach(g => {
-    body += pl_group(g.unbinned ? 'No bin recorded' : 'Mixed bin ' + g.code,
-      g.legacy ? 'labelled ' + g.legacy : (g.offGrid && !g.unbinned ? 'off the grid' : ''),
-      g.lines.length, g.lines.map(pl_jar).join(''));
+    body += sp_group(g.unbinned ? 'No bin recorded' : g.code, g.legacy ? '#' + g.legacy : '', g.lines.map(sp_jar));
   });
-  if (B.inBins.length) body += pl_group('Already in a prep bin — don\u2019t pull', 'staged after an earlier pot or set up before', B.inBins.length,
-    B.inBins.sort((a, b) => String(a.claim.placed).localeCompare(String(b.claim.placed))).map(p => `<div class="pl-ln"><div class="cb"></div>
-      <div class="body"><div class="nm">${dyeWithBrand(p.claim.dye)}</div>${pl_also(p.claim)}</div>
-      <div class="qty"><div class="have">in ${esc(p.claim.placed)}</div></div>${pl_dest(p.claim.owner)}</div>`).join(''), true);
+  if (B.inBins.length) body += sp_group('Already in a P bin', 'don\u2019t pull',
+    B.inBins.sort((a, b) => String(a.claim.placed).localeCompare(String(b.claim.placed))).map(sp_inBin));
   const PW = buildPowderPull(B);
   let pbody = '';
   PW.groups.forEach(g => {
-    pbody += pl_group(g.box ? `Box ${g.box.num} — ${g.box.label}` : 'No box', g.box ? g.box.code : 'name has no letter',
-      g.lines.length, g.lines.map(pl_powderLine).join(''));
+    pbody += sp_group(g.box ? `Box ${g.box.num}` : 'No box', g.box ? g.box.label : '', g.lines.map(sp_powder));
   });
-  if (PW.mixes.length) pbody += pl_group('Custom mixes to make', 'no jar — mixed from the ingredients above', PW.mixes.length, PW.mixes.map(pl_noStock).join(''), true);
-  if (B.orphans.length) pbody += pl_group('Nothing to pull', 'flag these to control', B.orphans.length, B.orphans.map(pl_orphan).join(''), true);
+  let pextra = '';
+  if (PW.mixes.length) pextra += pl_group('Custom mixes to make', 'no jar — mixed from the ingredients above', PW.mixes.length, PW.mixes.map(pl_noStock).join(''), true);
+  if (B.orphans.length) pextra += pl_group('Nothing to pull', 'flag these to control', B.orphans.length, B.orphans.map(pl_orphan).join(''), true);
 
   const html = `<div class="pl-doc${leadBreak ? ' pl-brk' : ''}">
-      ${head('Dye pull \u2014 mixed bins')}
+      ${head('1 \u00b7 Pull jars \u2014 one trip round the shelf')}
       ${shelfMap(usesNumbers)}
-      <div class="pl-lede"><b>Bin by bin, in shelf order: S-A1, S-A2, S-A3, S-A4, then S-B1 &hellip; S-D4.</b>
-        Take out the bin, move each jar listed into the prep slot on its right (P-&hellip;), tick it, then go to the
-        next bin. A jar marked <b>shared jar</b> serves more than one pot &mdash; it still goes to the one slot named
-        on the right. Powders are on the next sheet.</div>
-      ${body || '<div class="pl-lede">Nothing to pull for this day.</div>'}
-      <div class="pl-foot"><b>Spool check:</b> ${spoolTotal} spools across ${B.active.length} pots.
-        Pull exactly what each line's tag says \u2014 dye, powder, or both.<br>
-        <b>Put-back:</b> every jar goes home to the bin printed above it.</div>
+      <div class="pl-lede"><b>Go S-A1 \u2192 S-D4, opening each bin once.</b> Every jar listed under a bin goes into the
+        P bin in its box on the right. Tick it, put the S bin back, next bin.</div>
+      <div class="sp-key"><b>P-A1</b> front bin &nbsp; <b>P-A1 B</b> back bin &nbsp;
+        <b style="background:#000;color:#fff">+ POWDER</b> take the powder for it too (powder sheet)</div>
+      <div class="sp-cols">${body || '<div class="pl-lede">Nothing to pull for this day.</div>'}</div>
+      <div class="pl-foot"><b>Then:</b> powders (sheet 2), then check every P bin against sheet 3.</div>
     </div>
     <div class="pl-doc pl-brk">
-      ${head('Dye pull \u2014 powders')}
-      <div class="pl-lede"><b>Box by box, in shelf order</b> (box 1 &ldquo;A &middot; CC/Dh&rdquo; first). Each line is one dye:
-        take that powder to every prep slot listed under it. The tag says why it's needed &mdash; dark tags mean a jar
-        that would normally be used isn't good enough today.</div>
-      ${pbody || '<div class="pl-lede">No powder needed today.</div>'}
+      ${head('2 \u00b7 Pull powders \u2014 box by box')}
+      <div class="pl-lede"><b>Box 1 first.</b> Each powder goes into every P bin on its line. A black tag means a jar
+        isn't good enough today, so the powder is needed instead or as well.</div>
+      <div class="sp-cols">${pbody || '<div class="pl-lede">No powder needed today.</div>'}</div>
+      ${pextra}
     </div>
     <div class="pl-doc pl-brk">
-      ${head('Prep station \u2014 what goes in each slot')}
+      ${head('3 \u00b7 Check each P bin')}
       <div class="pl-lede">One block per prep slot, in pot order: every <b>front</b> bin first (A1 &rarr; C4),
         then the <b>back</b> bins on a bigger day. <b>Hand this page over with the dyes:</b>
         the code on the left of each line is the bin that jar goes back to. <b>NEW</b> means it was mixed
-        today and control gives it a bin. <b>SKIP</b> means don't fetch it for this slot &mdash; the one jar is
-        already in, or goes to, the bin named.</div>
+        today and control gives it a bin. <b>SKIP</b> = don't fetch it for this bin; the one jar is in, or goes to, the bin after the arrow.</div>
       <div class="pl-mf">${B.active.map(pl_manifest).join('')}</div>
     </div>
     <div class="pl-doc pl-brk">
