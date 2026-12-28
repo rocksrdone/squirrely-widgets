@@ -2922,6 +2922,7 @@ async function loadDyesList() {
       brand: brandCol ? columnAsArray(dyesTable, brandCol)[i] : '',
       powder: powderCol ? columnAsArray(dyesTable, powderCol)[i] : '',
       water: waterCol ? columnAsArray(dyesTable, waterCol)[i] : '',
+      status: dyesTable.Status ? String(dyesTable.Status[i] || '') : '',
     })).filter(d => d.name);
   } catch (e) {
     console.error('Could not load Dyes table for autocomplete:', e);
@@ -3458,13 +3459,32 @@ async function createNewRecipe() {
 // genuinely new. Writing raw text into this field doesn't work since Dye_Name
 // on Recipe_Dye_Components is a reference, not text. The row ID is what gets
 // stored; the name is never the key.
+// The label saved with a dye line always names the dye it is linked to.
+function dyeLabelFor(dyeId, row) {
+  const d = allDyes.find(x => x.id === dyeId);
+  if (!d) return row.Dye_Full || row.Dye_Name;
+  return d.brand ? `${d.name} (${d.brand})` : d.name;
+}
+
 async function resolveDyeIdForRow(row) {
   if (row.dyeId) return row.dyeId;
   const typedName = (row.Dye_Name || '').trim();
   if (!typedName) return null;
 
-  const existing = allDyes.find(d => normalize(d.name) === normalize(typedName));
-  if (existing) return existing.id;
+  /* Several dyes share a name across brands (Magenta J / CC / PF). Matching on
+     the name alone took whichever came first in the Dyes table, so a recipe could
+     show "Magenta (J)" while its steps and pull lists used Magenta (CC). Use the
+     brand in the label when it is there, and prefer an Active dye. */
+  const m = String(row.Dye_Full || '').match(/^(.*?)\s*\(([^)]*)\)\s*$/);
+  const wantBrand = m && normalize(m[1]) === normalize(typedName) ? normalize(m[2]) : '';
+  const same = allDyes.filter(d => normalize(d.name) === normalize(typedName));
+  const pick = (wantBrand && same.find(d => normalize(d.brand) === wantBrand))
+    || (!wantBrand && (same.find(d => /^active$/i.test(d.status)) || same[0]));
+  if (pick) return pick.id;
+  if (same.length) {
+    showToast(`Pick "${typedName}" from the list so the right brand is saved`);
+    throw new Error(`No ${typedName} (${m ? m[2] : ''}) in Dyes`);
+  }
 
   try {
     const result = await grist.docApi.applyUserActions([
@@ -3488,7 +3508,7 @@ async function copyDyeComponents(newId) {
     actions.push(['AddRecord', 'Recipe_Dye_Components', null, {
       Recipe: newId,
       Dye_Name: resolvedDyeId,
-      Dye_Full: row.Dye_Full || row.Dye_Name,
+      Dye_Full: dyeLabelFor(resolvedDyeId, row),
       'Std_Powder_tsp_': row.powder === '' ? null : Number(row.powder),
       'Std_Water_mL_': row.water === '' ? null : Number(row.water),
       Dilution: row.dilution,
@@ -3765,7 +3785,7 @@ async function saveRecipe() {
       const fields = {
         Recipe: currentRecipeId,
         Dye_Name: resolvedDyeId,
-        Dye_Full: row.Dye_Full || row.Dye_Name,
+        Dye_Full: dyeLabelFor(resolvedDyeId, row),
         'Std_Powder_tsp_': row.powder === '' ? null : Number(row.powder),
         'Std_Water_mL_': row.water === '' ? null : Number(row.water),
         Dilution: row.dilution,
