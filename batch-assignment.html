@@ -1719,14 +1719,63 @@ async function undoPot(idx) {
 
 // Moving a dye to a prep slot writes nothing to Dye_Stock on purpose — the dye never left the bench,
 // so there's no stock location to record. It just closes out the row for the day.
+/* Prep_Bin_Items is where every page (recipe card, Prep Bins tablet, Print Day)
+   looks to see that a jar is sitting in a prep bin. Staging used to be recorded
+   only on this screen, so the next pot still said "from S-B2". Moving the jar's
+   row (or adding one) makes the next pot say "already in P-B2". Returns an undo. */
+async function pbPlaceJar(dyeId, toCode) {
+  if (!window.PrepBins) return async () => {};
+  PB_BA = await PrepBins.load(grist.docApi).catch(() => PB_BA);
+  if (!PB_BA) return async () => {};
+  const activeIds = new Set(PB_BA.active.map(b => b.id));
+  const mine = PB_BA.items.filter(it => it.dyeId === dyeId && it.kind === 'Jar' && activeIds.has(it.binRowId));
+  const to = toCode ? PB_BA.byCode[PrepBins.normCode(toCode)] : null;
+  const acts = [], undo = [];
+  if (to) {
+    if (mine.length) {
+      acts.push(['UpdateRecord', 'Prep_Bin_Items', mine[0].id, { Prep_Bin: to.id, Placed_At: PrepBins.nowSec() }]);
+      undo.push(['UpdateRecord', 'Prep_Bin_Items', mine[0].id, { Prep_Bin: mine[0].binRowId, Placed_At: mine[0].placedAt || null }]);
+      mine.slice(1).forEach(it => { acts.push(['RemoveRecord', 'Prep_Bin_Items', it.id]);
+        undo.push(['AddRecord', 'Prep_Bin_Items', null, { Prep_Bin: it.binRowId, Dye: dyeId, Kind: 'Jar', Placed_At: it.placedAt || null }]); });
+    } else acts.push(PrepBins.placeAction(to.id, dyeId, 'Jar'));
+  } else {
+    // Back on the shelf (or tipped out): it is in no prep bin any more.
+    mine.forEach(it => { acts.push(['RemoveRecord', 'Prep_Bin_Items', it.id]);
+      undo.push(['AddRecord', 'Prep_Bin_Items', null, { Prep_Bin: it.binRowId, Dye: dyeId, Kind: 'Jar', Placed_At: it.placedAt || null }]); });
+  }
+  if (!acts.length) return async () => {};
+  const res = await grist.docApi.applyUserActions(acts);
+  const added = acts[0][0] === 'AddRecord' ? res.retValues[0] : null;
+  PB_BA = await PrepBins.load(grist.docApi).catch(() => PB_BA);
+  return async () => {
+    const u = added ? [['RemoveRecord', 'Prep_Bin_Items', added]] : undo;
+    if (u.length) await grist.docApi.applyUserActions(u);
+    PB_BA = await PrepBins.load(grist.docApi).catch(() => PB_BA);
+  };
+}
+
+/* Shelved or tipped out: drop it from any prep bin, and fold that into the undo. */
+async function pbClearAfter(idx, dyeId) {
+  const a = completedActions[idx];
+  if (!a || !dyeId) return;
+  try {
+    const u2 = await pbPlaceJar(dyeId, null);
+    const u1 = a.undo;
+    a.undo = async () => { await u1(); await u2(); };
+  } catch (e) { console.error('Could not clear the jar from its prep bin:', e); }
+}
+
 async function stageDye(idx) {
   const c = currentEntry.cleanupInfo[idx];
   const slot = c.staging ? c.staging.slot : '?';
   const next = c.staging ? ` (${esc(c.staging.recipeName)})` : '';
+  let undo = async () => {};
+  try { if (c.dyeId && c.staging) undo = await pbPlaceJar(c.dyeId, c.staging.slot); }
+  catch (e) { console.error('Could not record the jar in its prep bin:', e); showToast(`Couldn't record it in ${slot} — the next pot may still show the shelf bin`); }
   completedActions[idx] = {
     label: `→ ${esc(slot)}${next}`,
     board: { where: slot, muted: false },
-    undo: async () => {},
+    undo,
   };
   render();
 }
@@ -1800,6 +1849,7 @@ async function putAwayDye(idx, mode) {
         },
       };
     }
+    await pbClearAfter(idx, c.dyeId);
     render();
   } catch (e) {
     console.error('Failed to put away dye:', e);
@@ -1880,6 +1930,7 @@ async function dumpDye(idx) {
 
   if (!existing.length) {
     completedActions[idx] = { label: 'Dumped (no premade stock was on record)', undo: async () => {} };
+    await pbClearAfter(idx, c.dyeId);
     render();
     return;
   }
@@ -1894,6 +1945,7 @@ async function dumpDye(idx) {
         await grist.docApi.applyUserActions(existing.map(e => ['AddRecord', 'Dye_Stock', null, { [stockCol('dye','Dye')]: e.dye, [stockCol('quantity','Quantity_mL')]: e.qty, [stockCol('bin','Bin_Location')]: e.bin, [stockCol('mixedDate','Mixed_Date')]: e.mixedDate }]));
       },
     };
+    await pbClearAfter(idx, c.dyeId);
     render();
   } catch (e) {
     console.error('Failed to dump dye stock:', e);

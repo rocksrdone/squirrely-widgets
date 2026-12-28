@@ -214,6 +214,8 @@ body { margin: 0; font-family: Helvetica, Arial, sans-serif; color: #000; backgr
   border-radius: 2px; padding: 0 2px; margin-right: 6px; }
 .mf-back.none { border-style: dotted; color: #666; }
 .mf-back.new { background: #000; color: #fff; }
+.mf-back.skip { background: #fff; color: #000; border: 1.5px dashed #000; }
+.mf-back.ok { background: #fff; color: #000; border: 1px solid #000; }
 .pl-pa { display: flex; flex-wrap: wrap; gap: .12in; }
 .pa-blk { width: 3.55in; border: 1.5px solid #000; border-radius: 3px; padding: 5px 8px 6px;
   break-inside: avoid; }
@@ -253,6 +255,8 @@ body { margin: 0; font-family: Helvetica, Arial, sans-serif; color: #000; backgr
 .pl-mfb li b { font-size: 11px; }
 .pl-mfb li em { font-style: normal; color: #555; }
 .pl-mfb li.fyi { color: #555; }
+.pl-mfb li.skip { color: #555; text-decoration: none; }
+.pl-mfb li.skip > b:first-of-type { text-decoration: line-through; }
 
 .pl-foot { border-top: 2px solid #000; margin-top: 14px; padding-top: 6px; font-size: 10px; color: #555;
         line-height: 1.5; }
@@ -1533,9 +1537,29 @@ function buildPull(printable) {
     });
   }
 
+  /* Jars already sitting in a prep bin (staged after an earlier pot, or set up
+     the day before). They are not on the shelf, so they are not pulled, and the
+     pot that needs them is pointed at the bin they are in. */
+  const placedIn = {};
+  if (PB_PD && window.PrepBins) {
+    const live = new Set(PB_PD.active.map(x => x.id));
+    PB_PD.items.forEach(it => {
+      if (it.kind !== 'Jar' || !live.has(it.binRowId)) return;
+      const bn = PB_PD.byId[it.binRowId];
+      if (bn && bn.bin) placedIn[it.dyeId] = bn.bin;
+    });
+  }
+  claims.forEach(cl => {
+    const code = placedIn[cl.dye.id];
+    if (!code) return;
+    cl.placed = code;
+    const holder = active.find(b => b.stage === code);
+    if (holder && cl.users.some(u => u.batch === holder)) cl.owner = holder;
+  });
+
   /* Skip anything past shelf life, take the oldest jar first so stock rotates,
      and add a second jar only when the first cannot cover the estimate. */
-  const pulls = [], noStock = [], remakes = [];
+  const pulls = [], noStock = [], remakes = [], inBins = [];
   const jarsFor = id => (PULL.jarsByDye[id] || []);
   claims.forEach(cl => {
     const all = jarsFor(cl.dye.id).map(j => {
@@ -1560,6 +1584,7 @@ function buildPull(printable) {
     // Shelf life never decides the pull \u2014 that call belongs at the pot. It does
     // mean the powder comes along, so the old can be dumped and remade.
     if (jar.expired) remakes.push({ batch: cl.owner, comp: cl.comp, dye: cl.dye, claim: cl, jar });
+    if (cl.placed) { inBins.push({ claim: cl, jar }); return; }
     pulls.push({ claim: cl, jar });
   });
 
@@ -1575,7 +1600,7 @@ function buildPull(printable) {
   const binGroups = [...groups.values()].sort((a, b) => a.order - b.order);
   binGroups.forEach(g => g.lines.sort((a, b) => String(a.claim.dye.name).localeCompare(String(b.claim.dye.name))));
 
-  return { active, binGroups, powders, noStock, orphans, remakes, pulls, claims };
+  return { active, binGroups, powders, noStock, orphans, remakes, pulls, claims, inBins };
 }
 
 /* ── pull sheet pieces ──────────────────────────────────────────────────── */
@@ -1777,7 +1802,10 @@ function pl_manifest(b) {
     // Mixed fresh today, so it has no home bin yet — control gives it one when
     // the new jar is put away. Saying so beats printing a blank.
     if (!cl.jar) return `<li><span class="mf-back new">NEW</span><b>${dyeWithBrand(m.dye)}</b><em>${cl.isMix ? 'mix from its ingredients' : 'mix from powder'}</em></li>`;
-    if (cl.owner !== b) return `<li class="fyi"><span class="mf-back">${esc((cl.jar && cl.jar.bin && cl.jar.bin.code) || '\u2014')}</span><b>${dyeWithBrand(m.dye)}</b> <em>shared \u2014 sits in ${esc(cl.owner.stage || '?')}</em></li>`;
+    // Already physically in a prep bin: nothing to fetch for this slot.
+    if (cl.placed && cl.placed === b.stage) return `<li class="fyi"><span class="mf-back ok">\u2713</span><b>${dyeWithBrand(m.dye)}</b> <em>already in this bin</em></li>`;
+    if (cl.placed) return `<li class="skip"><span class="mf-back skip">SKIP</span><b>${dyeWithBrand(m.dye)}</b> <em>don\u2019t pull \u2014 already in <b>${esc(cl.placed)}</b></em></li>`;
+    if (cl.owner !== b) return `<li class="skip"><span class="mf-back skip">SKIP</span><b>${dyeWithBrand(m.dye)}</b> <em>don\u2019t pull \u2014 the jar goes in <b>${esc(cl.owner.stage || '?')}</b> (shared)</em></li>`;
     const from = cl.jar.bin
       ? cl.jar.bin.code + (cl.jar.bin.legacy ? ' (' + cl.jar.bin.legacy + ')' : '')
       : 'no bin recorded';
@@ -1874,6 +1902,10 @@ function renderPull(printable, leadBreak) {
       g.legacy ? 'labelled ' + g.legacy : (g.offGrid && !g.unbinned ? 'off the grid' : ''),
       g.lines.length, g.lines.map(pl_jar).join(''));
   });
+  if (B.inBins.length) body += pl_group('Already in a prep bin — don\u2019t pull', 'staged after an earlier pot or set up before', B.inBins.length,
+    B.inBins.sort((a, b) => String(a.claim.placed).localeCompare(String(b.claim.placed))).map(p => `<div class="pl-ln"><div class="cb"></div>
+      <div class="body"><div class="nm">${dyeWithBrand(p.claim.dye)}</div>${pl_also(p.claim)}</div>
+      <div class="qty"><div class="have">in ${esc(p.claim.placed)}</div></div>${pl_dest(p.claim.owner)}</div>`).join(''), true);
   const PW = buildPowderPull(B);
   let pbody = '';
   PW.groups.forEach(g => {
@@ -1907,7 +1939,8 @@ function renderPull(printable, leadBreak) {
       <div class="pl-lede">One block per prep slot, in pot order: every <b>front</b> bin first (A1 &rarr; C4),
         then the <b>back</b> bins on a bigger day. <b>Hand this page over with the dyes:</b>
         the code on the left of each line is the bin that jar goes back to. <b>NEW</b> means it was mixed
-        today and control gives it a bin.</div>
+        today and control gives it a bin. <b>SKIP</b> means don't fetch it for this slot &mdash; the one jar is
+        already in, or goes to, the bin named.</div>
       <div class="pl-mf">${B.active.map(pl_manifest).join('')}</div>
     </div>
     <div class="pl-doc pl-brk">
