@@ -551,6 +551,26 @@ const actionsByRecipe = {};          // recipeId -> {dyeId: action}
 const PA_KEY = () => 'ss-putaway-' + new Date().toISOString().slice(0, 10);
 function paLoad() { try { return JSON.parse(localStorage.getItem(PA_KEY()) || '{}') || {}; } catch (e) { return {}; } }
 function paSave(st) { try { localStorage.setItem(PA_KEY(), JSON.stringify(st)); } catch (e) { /* private window — memory only */ } }
+let currentDyesByRecipe = null;     // recipeId -> [dyeId], from the last load (recipe's own dyes now)
+/* A dye stays on a recipe's put-away list only while the recipe still uses it
+   (or it was added as a mix extra). When a recipe's dye is changed in Grist
+   after its pot was logged (e.g. Magenta CC relinked to Magenta J), the old
+   one would otherwise nag "put away" all day with nothing left to tick. */
+function paStillUsed(rid, dyeId) {
+  if (!currentDyesByRecipe) return true;
+  const own = (currentDyesByRecipe[rid] || []).map(Number);
+  return own.includes(Number(dyeId)) || extrasFor(rid).some(x => Number(x.dyeId) === Number(dyeId));
+}
+function paPruneChanged() {
+  let changed = false;
+  Object.entries(paState).forEach(([rid, rec]) => {
+    if (!rec || !rec.dyes) return;
+    Object.keys(rec.dyes).forEach(d => {
+      if (!paStillUsed(Number(rid), d)) { delete rec.dyes[d]; if (rec.decided) delete rec.decided[d]; changed = true; }
+    });
+  });
+  if (changed) paSave(paState);
+}
 let paState = paLoad();              // recipeId -> {name, dyes: {dyeId: label}, decided: {dyeId: {label, where, muted}}}
 function paRegisterPot(e) {
   const rec = paState[e.recipeId] = paState[e.recipeId] || { name: e.recipeName, dyes: {}, decided: {} };
@@ -588,6 +608,7 @@ function paSync() {
 }
 /* Bring back decisions made earlier for this recipe (memory first, then storage). */
 function paRestore(e) {
+  paPruneChanged();
   const mem = actionsByRecipe[e.recipeId] || {};
   const rec = paState[e.recipeId];
   const out = {};
@@ -915,7 +936,7 @@ async function loadForRecipe(record) {
     // prep bench: no staging slot, no reuse grouping, no bin. Skipped here so this
     // map stays identical to batch-planner's.
     const cIds = compTable.id || [];
-    const dyesByRecipeId = {};
+    const dyesByRecipeId = currentDyesByRecipe = {};
     cIds.forEach((id, i) => {
       const recipeRef = getRefId(columnAsArray(compTable, COMP.recipe)[i]);
       const dyeRef = getRefId(columnAsArray(compTable, COMP.dye)[i]);
