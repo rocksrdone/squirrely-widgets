@@ -162,6 +162,12 @@
   .line-card:hover { border-color:var(--teal); }
   .line-card.active { border-color:var(--teal); background:var(--teal-light); }
   .line-card.not-ready { opacity:.7; cursor:default; background:#FBF9F5; }
+  /* Where to go, readable from across the room without opening the card. */
+  .line-bins { display:flex; gap:4px; flex:none; align-items:center; margin-left:auto; margin-right:12px; }
+  .line-bin { font-family:'DM Mono', ui-monospace, monospace; font-size:22px; font-weight:700; line-height:1.1;
+    padding:3px 10px; border-radius:6px; background:#2F5D62; color:#fff; letter-spacing:.02em; }
+  .line-bin.more { font-size:14px; padding:4px 8px; background:#5B7B7B; }
+  .line-bin.none { font-size:12px; font-weight:600; background:#EDE7E0; color:#A89A8C; }
   .line-top { display:flex; justify-content:space-between; align-items:baseline; gap:6px; }
   .line-who { display:flex; flex-direction:row; align-items:baseline; gap:6px; min-width:0; overflow:hidden; }
   .line-cust { font-weight:700; font-size:13px; white-space:nowrap; }
@@ -718,6 +724,25 @@ function selectLine(id) {
   render();
 }
 
+/* The bins the spools come from, in the same order the fill panel pre-picks
+   (oldest lots first, until the line is covered), so the big chip is where to walk. */
+function lineBinsHtml(l) {
+  let need = l.outstanding;
+  const bins = [];
+  let noBin = false;
+  for (const lot of l.lots || []) {
+    if (need <= 0) break;
+    const avail = (lot.freshDry || 0) + (lot.stock || 0);
+    if (avail <= 0) continue;
+    need -= avail;
+    if (lot.bin) { if (!bins.includes(lot.bin)) bins.push(lot.bin); } else noBin = true;
+  }
+  if (!bins.length) return noBin ? `<span class="line-bins"><span class="line-bin none" title="Lot has no storage bin">dry rack</span></span>` : '';
+  const shown = bins.slice(0, 2).map(b => `<span class="line-bin" title="Bin">${esc(b)}</span>`).join('');
+  const extra = bins.length > 2 ? `<span class="line-bin more" title="${esc(bins.slice(2).join(', '))}">+${bins.length - 2}</span>` : '';
+  return `<span class="line-bins">${shown}${extra}${noBin ? `<span class="line-bin more" title="Some spools are on the dry rack">+rack</span>` : ''}</span>`;
+}
+
 function rowHtml(l) {
   const open = S.selected === l.lineId;
   const tag = l.pastDue ? `<span class="tag past">past due</span>`
@@ -736,6 +761,7 @@ function rowHtml(l) {
           <span class="line-cust">${esc(l.recipeName)}</span>
           <span class="line-color">${esc(l.customerName || '—')}</span>
         </div>
+        ${lineBinsHtml(l)}
         <span class="line-qty" title="Spools still to wind for this line">${l.outstanding} <span class="unit">to wind</span></span>
       </div>
       <div class="line-sub">${esc(l.orderNumber || '')}${l.orderNumber ? ' · ' : ''}${sub} ${tag} ${photoBadge(l.lineId)}</div>
