@@ -36,7 +36,7 @@
     [30, 'QR', ['CC', 'Pro']], [31, 'QR', ['Dh', 'Jaq']],
     [32, 'S', ['CC']], [33, 'S', ['Pro']], [34, 'S', ['Dh']], [35, 'S', ['Jaq']],
     [36, 'T', ['CC', 'Pro']], [37, 'T', ['Dh']], [38, 'T', ['Jaq']],
-    [39, 'UV', null], [40, 'WXYZ', null],
+    [39, 'UV', null]  /* box is labelled "V all" — U dyes go in it too */, [40, 'WXYZ', null],
   ];
   const COMPANY = { CC: 'CC', DH: 'Dh', PRO: 'Pro', J: 'Jaq', JAQ: 'Jaq', JACQUARD: 'Jaq', PF: 'Pro' };
 
