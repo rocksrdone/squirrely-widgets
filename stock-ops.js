@@ -1393,7 +1393,34 @@
           cap.hold += v;
           cap.general += Math.max(0, oh + hank - v - st);
         });
-        return { counts, cap };
+        /* What Grist already holds for this colour that is NOT on a shelf count:
+           dyed but not wound yet (the same sum the planners use), and spools
+           still owed to open orders. "Found 12 more hank" on Zodiac added the
+           12 already waiting in bin 17 a second time, and listed spools that
+           two orders were waiting for. */
+        let waiting = 0, owed = 0;
+        try {
+          const [aT, lT, wT] = await Promise.all([docApi.fetchTable('Lot_Allocations'),
+            docApi.fetchTable('Work_Order_Lines'), docApi.fetchTable('Work_Orders')]);
+          const aLot = col(aT, ['Lot']), aLine = col(aT, ['Work_Order_Line']), aQ = col(aT, ['Qty_Spools']);
+          const byLot = {}, byLine = {};
+          (aT.id || []).forEach((id, i) => { const q = num(arr(aT, aQ)[i]);
+            const l = refId(arr(aT, aLot)[i]), w = refId(arr(aT, aLine)[i]);
+            if (l) byLot[l] = (byLot[l] || 0) + q; if (w) byLine[w] = (byLine[w] || 0) + q; });
+          const made = col(lotsT, ['Spools_Made']), gen = col(lotsT, ['General_Stock_Spools']), br = col(lotsT, ['Broken_Spools']);
+          (lotsT.id || []).forEach((id, i) => {
+            if (!recIds.includes(refId(arr(lotsT, C.rec)[i]))) return;
+            waiting += g(made, i) - (byLot[id] || 0) - g(gen, i) - g(C.s, i) - g(C.v, i) - g(br, i) + g(C.hank, i);
+          });
+          waiting = Math.max(0, waiting);
+          const active = new Set((wT.id || []).filter((id, i) => String(arr(wT, col(wT, ['Status']))[i] || '') === 'Active'));
+          const lR = col(lT, ['Recipe']), lW = col(lT, ['Work_Order']), lN = col(lT, ['Qty_Needed']);
+          (lT.id || []).forEach((id, i) => {
+            if (!recIds.includes(refId(arr(lT, lR)[i])) || !active.has(refId(arr(lT, lW)[i]))) return;
+            owed += Math.max(0, g(lN, i) - (byLine[id] || 0));
+          });
+        } catch (e) { /* the warning is a nicety; the count still works */ }
+        return { counts, cap, waiting, owed };
       } catch (e) { return blank; }
     };
 
@@ -1432,8 +1459,18 @@
         <div class="vs-msg" id="vs-fixchk" style="color:#8B7D72;font-size:11.5px;margin-top:6px">Checking today's counts…</div>
         <div class="vs-msg" id="vs-fixmsg"></div>`;
       $('vs-body').appendChild(box);
-      vendorFixContext(docApi).then(({ counts: already, cap }) => {
+      vendorFixContext(docApi).then(({ counts: already, cap, waiting, owed }) => {
         if (!box.isConnected) return;
+        if (delta > 0 && (waiting > 0 || owed > 0)) {
+          const w = document.createElement('div');
+          w.className = 'vs-msg bad';
+          w.style.cssText = 'font-weight:600;margin:-2px 0 8px;line-height:1.45';
+          const bits = [];
+          if (waiting > 0) bits.push(`Grist already has ${waiting} of this dyed and waiting to wind. If what you counted is that thread, choose "Leave Grist as is" \u2014 "Found more" would count it twice.`);
+          if (owed > 0) bits.push(`${owed} ${owed === 1 ? 'is' : 'are'} still owed to open orders${waiting ? ' \u2014 that thread is spoken for, so don\u2019t list it on the vendor store' : ''}.`);
+          w.textContent = bits.join(' ');
+          box.insertBefore(w, box.querySelector('.vs-fix-b'));
+        }
         /* Drop any answer Grist could not actually carry out. Hidden rather
            than disabled, because a greyed row still reads as a choice you got
            wrong; a short line says what went and why. */
