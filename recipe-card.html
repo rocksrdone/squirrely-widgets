@@ -2810,9 +2810,10 @@ grist.onRecord(async (record) => {
     const recipeSku = (rowField(record, ['SKU_Base']) || rowField(record, ['Shopify_SKU']) || '').toString().trim().toUpperCase();
 
     if (recipeSku) {
-      const [woTable, wolTable] = await Promise.all([
+      const [woTable, wolTable, allocTable] = await Promise.all([
         grist.docApi.fetchTable('Work_Orders'),
         grist.docApi.fetchTable('Work_Order_Lines'),
+        grist.docApi.fetchTable('Lot_Allocations').catch(() => null),
       ]);
 
       const woIds = woTable.id || [];
@@ -2837,7 +2838,17 @@ grist.onRecord(async (record) => {
       const lSku = wolTable.SKU || [];
       const lWo = wolTable.Work_Order || [];
       const lNeeded = wolTable.Qty_Needed || [];
-      const lDyed = wolTable.Qty_Dyed || [];
+      // Made = spools allocated to the line (in hank, wound or boxed), the same
+      // count every other screen uses. Qty_Dyed is no longer kept up to date,
+      // so a fully boxed order (Bocal Majority, Perfect Ten) still read "to make".
+      const madeByLine = {};
+      if (allocTable && allocTable.Work_Order_Line) {
+        (allocTable.id || []).forEach((id, i) => {
+          const ln = getRefIdLocal(allocTable.Work_Order_Line[i]);
+          if (ln) madeByLine[ln] = (madeByLine[ln] || 0) + (Number((allocTable.Qty_Spools || [])[i]) || 0);
+        });
+      }
+      const lDyed = lIds.map((id, i) => allocTable ? (madeByLine[id] || 0) : (Number((wolTable.Qty_Dyed || [])[i]) || 0));
 
       let needed = 0, made = 0;
       const perOrder = [];
@@ -2847,7 +2858,7 @@ grist.onRecord(async (record) => {
         const woId = getRefIdLocal(lWo[i]);
         if (!activeWoIds.has(woId)) continue;
         needed += Number(lNeeded[i]) || 0;
-        made += Number(lDyed[i]) || 0;
+        made += Math.min(Number(lDyed[i]) || 0, Number(lNeeded[i]) || 0);
         const remaining = (Number(lNeeded[i]) || 0) - (Number(lDyed[i]) || 0);
         if (remaining > 0) {
           perOrder.push({ customerName: woCustomerByIdx[woId] || '—', qty: remaining });
