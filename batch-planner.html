@@ -407,6 +407,14 @@ async function loadAll() {
       const lHank = findColumn(lotT, ['Hank_Est_Spools']);
       const spoken = ['Store_Stock_Spools', 'Vendor_Stock_Spools', 'Broken_Spools']
         .map(c => findColumn(lotT, [c]));
+      /* Same rule as Morning Batch Planning: thread listed on the VENDOR store is
+         back stock on the shelf, and it fills a vendor order. Without this the
+         day planner called for a fresh pot of Zodiac with 12 hank sitting there.
+         Settings key Vendor_Stock_Covers_Orders = no turns it off in both. */
+      const vendorCovers = window.SSSettings
+        ? String(SSSettings.text('Vendor_Stock_Covers_Orders', 'yes')).trim().toLowerCase() !== 'no'
+        : true;
+      const lVend = findColumn(lotT, ['Vendor_Stock_Spools']);
       (lotT.id || []).forEach((id, i) => {
         const rid = lRec ? getRefId(columnAsArray(lotT, lRec)[i]) : null;
         if (!rid) return;
@@ -419,7 +427,8 @@ async function loadAll() {
         // Signed, clamped once per recipe: an over-allocated lot must cancel a
         // sibling lot's surplus rather than be discarded as a negative.
         inBins[rid] = (inBins[rid] || 0) + free;
-        if (back > 0) inStock[rid] = (inStock[rid] || 0) + back;
+        const vend = (vendorCovers && lVend) ? Number(columnAsArray(lotT, lVend)[i]) || 0 : 0;
+        if (back + vend > 0) inStock[rid] = (inStock[rid] || 0) + back + vend;
       });
       Object.keys(inBins).forEach(k => { if (inBins[k] < 0) inBins[k] = 0; });
     } catch (e) {
