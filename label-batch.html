@@ -3279,7 +3279,57 @@ document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () =>
   render();
 }));
 
+/* ---------- embedded quick print ----------
+   The Winding Dashboard's Label & box station loads this page hidden as
+     label-batch.html?embed=1&what=front&cust=ID&tpl=CODE
+     label-batch.html?embed=1&what=names&lines=LINEID:QTY,...
+   It borrows the parent's Grist connection and builds the same PDF this page
+   would (logo/fit/calibration, names, barcodes, blank-ring fill), but instead
+   of downloading it hands the parent a print-ready PDF. Label stock on hand is
+   NOT netted off: the station prints on demand. */
+const EMBED = (() => { try { const q = new URLSearchParams(location.search);
+  return q.get('embed') && window.parent !== window && window.parent.grist ? q : null; } catch (e) { return null; } })();
+async function runEmbedded() {
+  window.grist = window.parent.grist;
+  const tell = (m) => { if (window.parent.__ssLabels) window.parent.__ssLabels(m); };
+  try {
+    await loadAll();
+    if (!window.jspdf || !window.jspdf.jsPDF) throw new Error('PDF library did not load');
+    const pdfs = [];
+    window.jspdf.jsPDF.API.save = function (name) {
+      try { this.autoPrint(); } catch (e) { /* older jsPDF */ }
+      pdfs.push({ name, url: this.output('bloburl') });
+      return this;
+    };
+    S.netOffOnHand = false;
+    if (EMBED.get('what') === 'front') {
+      const cid = Number(EMBED.get('cust'));
+      S.frontCust = S.customers[cid] || null;
+      S.frontStockOverride = EMBED.get('tpl') || '';
+      const tpl = frontTpl(); const g = pdfGeometry(tpl);
+      if (!g.ok) throw new Error('That label sheet is missing measurements on Label_Templates');
+      S.frontQty = g.cols * g.rows; S.frontQtyTouched = true; S.frontStart = 1;
+      await buildFrontPdf();
+    } else {
+      S.mode = 'lines'; S.pickedLines = {}; S.rowState = {};
+      (EMBED.get('lines') || '').split(',').forEach(x => {
+        const [id, q] = x.split(':').map(Number);
+        if (!id) return;
+        S.pickedLines[id] = true;
+        S.rowState['L' + id] = { include: true, qty: Math.max(0, q || 0) };
+      });
+      for (const grp of groupRows(currentRows())) {
+        if (!grp.tpl || !grp.total) continue;
+        await buildPdf(grp);
+      }
+    }
+    if (!pdfs.length) throw new Error('Nothing to print');
+    tell({ ok: true, pdfs });
+  } catch (e) { tell({ ok: false, error: String(e && e.message || e) }); }
+}
+
 /* ---------- boot ---------- */
+if (EMBED) runEmbedded(); else
 try {
   grist.ready({ requiredAccess: 'full' });
   loadAll();

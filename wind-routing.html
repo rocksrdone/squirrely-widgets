@@ -164,6 +164,25 @@
   .line-card.active { border-color:var(--teal); background:var(--teal-light); }
   .line-card.not-ready { opacity:.7; cursor:default; background:#FBF9F5; }
   /* Where to go, readable from across the room without opening the card. */
+  .lb-chips { display:inline-flex; gap:4px; }
+  .lb-chip { border:1px solid #CFC5BA; background:#fff; color:#6B5E52; border-radius:14px; padding:3px 11px; font-size:12px; font-weight:600; cursor:pointer; }
+  .lb-chip.on { background:#3F6B6B; border-color:#3F6B6B; color:#fff; }
+  .lb-hide { font-size:12px; color:#6B5E52; display:inline-flex; gap:5px; align-items:center; margin-left:10px; }
+  .print-bar { align-items:center; gap:6px; }
+  .print-bar .grow { flex:1; }
+  .ql-row { display:flex; gap:6px; flex-wrap:wrap; margin:0 12px 8px; }
+  .glove.ql { padding:4px 10px; font-size:12px; }
+  .ql-back { position:fixed; inset:0; background:rgba(40,30,20,.35); display:flex; align-items:center; justify-content:center; z-index:50; }
+  .ql-box { background:#fff; border-radius:10px; padding:16px 18px; min-width:320px; max-width:460px; max-height:80vh; overflow:auto; box-shadow:0 10px 30px rgba(0,0,0,.2); }
+  .ql-t { font-weight:700; font-size:16px; margin-bottom:10px; }
+  .ql-p { font-size:15px; margin:6px 0 10px; }
+  .ql-wait { font-size:12px; color:#8B7D72; }
+  .ql-err { color:#8B3A2A; font-weight:600; }
+  .ql-pdf { display:flex; gap:10px; align-items:center; margin:6px 0; }
+  .ql-it { display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid #EEE7DF; }
+  .ql-it span { flex:1; }
+  .ql-it input[type=number] { width:56px; }
+  .ql-btns { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
   #printArea { display:none; }
   @media print {
     body.printing-bags > *:not(#printArea) { display:none !important; }
@@ -482,7 +501,7 @@ async function loadEverything() {
     const CUST = resolveCols(custT, 'Customers', {
       name: opt(['Customer_Name']), code: opt(['Code', 'Customer_Code', 'Vendor_Code']),
       front: opt(['Label_Front_Logo', 'Front_Label_Logo']), back: opt(['Label_Back_Style', 'Back_Label_Style']),
-      labelNotes: opt(['Label_Notes']),
+      labelNotes: opt(['Label_Notes']), fibers: opt(['Vendor_Fibers']),
     }, missing);
 
     if (missing.length) {
@@ -510,11 +529,23 @@ async function loadEverything() {
 
     // What each customer's spools get labelled with (Customers: Label_Front_Logo,
     // Label_Back_Style, Label_Notes) — shown on their box at the label table.
-    S.custLabels = {};
+    S.custLabels = {}; S.houseCustId = null;
     (custT.id || []).forEach((id, i) => {
       const g = c => c ? String(columnAsArray(custT, c)[i] || '').trim() : '';
-      S.custLabels[id] = { front: g(CUST.front), back: g(CUST.back), notes: g(CUST.labelNotes) };
+      const fib = CUST.fibers ? columnAsArray(custT, CUST.fibers)[i] : null;
+      S.custLabels[id] = { front: g(CUST.front), back: g(CUST.back), notes: g(CUST.labelNotes),
+        fibers: Array.isArray(fib) ? fib.slice(fib[0] === 'L' ? 1 : 0) : (fib ? String(fib).split(',').map(x => x.trim()) : []) };
+      if (/^squirrely stash$/i.test(String(columnAsArray(custT, CUST.name)[i] || '').trim())) S.houseCustId = id;
     });
+    // Label sheets and which fibres each is for (Label_Templates.Fiber_Codes).
+    S.labelSheets = [];
+    try {
+      const lt = await grist.docApi.fetchTable('Label_Templates');
+      (lt.id || []).forEach((id, i) => {
+        const codes = String((lt.Fiber_Codes || [])[i] || '').split(/[,\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
+        if (codes.length) S.labelSheets.push({ code: String(lt.Stock_Code[i] || ''), desc: String((lt.Description || [])[i] || ''), fibers: codes });
+      });
+    } catch (e) { /* no label templates: the label buttons stay hidden */ }
 
     // Customers
     const custIdByName = {};
@@ -1350,7 +1381,13 @@ function printStockTags() {
 function binsHtml(withTitle) {
   const list = S.bins.filter(binMatch);
   if (!list.length) return '';
-  const printAll = `<div class="print-bar"><button class="glove ghost" onclick="printBagSheets([${list.map(b => b.woId).join(',')}], event)" title="One page per order listed below — what belongs in each bag">\u{1F5A8} Print bag sheets (${list.length})</button></div>`;
+  const show = S.lbShow || 'all';
+  const chip = (v, t) => `<button class="lb-chip ${show === v ? 'on' : ''}" onclick="S.lbShow='${v}'; render()">${t}</button>`;
+  const printAll = `<div class="print-bar">
+      <span class="lb-chips">${chip('all', 'All')}${chip('ready', 'Ready to label')}${chip('hank', 'Still in hank')}</span>
+      <label class="lb-hide"><input type="checkbox" ${S.lbHideBoxed ? 'checked' : ''} onchange="setHideBoxed(this.checked)"> Hide boxed</label>
+      <span class="grow"></span>
+      <button class="glove ghost" onclick="printBagSheets([${list.map(b => b.woId).join(',')}], event)" title="One page per order listed below: what's in it, what's still to come, what's boxed">\u{1F5A8} Order checklists (${list.length})</button></div>`;
   return (withTitle ? `<div class="section-title">Step 2 — label &amp; box</div>` : '') + printAll + list.map(b => {
     // Buttons are verbs (what pressing this does); chips are past tense (what
     // already happened). The old wording used "In box ✓" for both, so the same
@@ -1360,7 +1397,10 @@ function binsHtml(withTitle) {
 
     const shownItems = binItemsShown(b);
     const hiddenN = b.itemList.length - shownItems.length;
-    const rows = shownItems.map(it => {
+    const rows = shownItems.filter(it => lbKeep(it)).map(it => {
+      const showMode = S.lbShow || 'all';
+      if (showMode === 'ready') it = { ...it, hankQty: 0 };
+      if (showMode === 'hank') it = { ...it, qty: 0, boxedQty: 0 };
       const hankRow = it.hankQty > 0 ? `<div class="bin-item">
            <span class="bin-item-name">${esc(it.name)} <span class="bin-item-qty">&times;${it.hankQty}</span>
              <span style="font-size:11px;color:#B07D2A;font-weight:600"> still in hank &mdash; being wound on the Wind &amp; bag tab</span> ${photoBadge(lineIdOfKey(it.key), true)}</span>
@@ -1389,6 +1429,7 @@ function binsHtml(withTitle) {
     const progress = [
       b.doneCount ? `${b.doneCount} of ${b.itemList.length} colorways boxed` : '',
     ].filter(Boolean).map(x => ' &middot; ' + x).join('');
+    if (!rows && ((S.lbShow || 'all') !== 'all' || S.lbHideBoxed)) return '';
     return `
       <div class="bin-card">
         <div class="bin-head">
@@ -1403,11 +1444,12 @@ function binsHtml(withTitle) {
                would mark colourways nobody can see. */
             const lock = hiddenN > 0;
             const dis = lock ? ` disabled title="Clear the search (or search the customer) to use this — it would also mark the ${hiddenN} colourway${hiddenN === 1 ? '' : 's'} not shown"` : '';
-            return `<button class="glove ghost" onclick="printBagSheets([${b.woId}], event)" title="Print this order's bag sheet">\u{1F5A8}</button>${openItems > 1
+            return `<button class="glove ghost" onclick="printBagSheets([${b.woId}], event)" title="Print this order's checklist">\u{1F5A8}</button>${openItems > 1
             ? `<button class="glove ghost" ${lock ? dis : `onclick="markPacked(${b.woId}, null)" title="Mark all ${openItems} remaining colorways labelled and boxed"`}>All ${openItems} done</button>` : ''}`;
           })()}
         </div>
         ${labelReqHtml(b.customerId)}
+        ${quickLabelBtns(b)}
         ${S.photos ? SSPhotos.orderBanner(S.photos.order(b.woId)) : ''}
         <div class="bin-items">${rows}${hiddenN > 0 ? `<div class="bin-item" style="color:#8B7D72;font-size:12px;font-style:italic">+ ${hiddenN} other colourway${hiddenN === 1 ? '' : 's'} in this order — search the customer to see them all</div>` : ''}</div>
       </div>`;
@@ -1432,6 +1474,113 @@ function labelReqHtml(custId) {
     L.notes ? `<div class="lab-notes">${esc(L.notes)}</div>` : ''}</div>`;
 }
 
+
+
+/* ── Label & box view filters ───────────────────────────────────────────── */
+try { S.lbHideBoxed = localStorage.getItem('ss-lb-hide-boxed') === '1'; } catch (e) {}
+function setHideBoxed(on) { S.lbHideBoxed = on; try { localStorage.setItem('ss-lb-hide-boxed', on ? '1' : '0'); } catch (e) {} render(); }
+function lbKeep(it) {
+  const mode = S.lbShow || 'all';
+  if (mode === 'ready' && !(it.qty > 0)) return false;
+  if (mode === 'hank' && !(it.hankQty > 0)) return false;
+  if (S.lbHideBoxed && !(it.qty > 0) && !(it.hankQty > 0)) {
+    // Boxed but the photo is still wanted: keep it in sight until that's done.
+    const L = S.photos ? S.photos.line(lineIdOfKey(it.key)) : null;
+    return !!(L && L.state === 'needed');
+  }
+  return true;
+}
+
+/* ── Quick labels ───────────────────────────────────────────────────────────
+   Logo labels (a full sheet of the customer's front, or the house logo) and
+   name labels (the colourway side) printed straight from the box, by the
+   label page running hidden (label-batch.html?embed=1…). Same artwork, fit,
+   calibration and blank-ring fill as printing from that page. */
+const FIBER_CODE = { 'FF NYLON': 'FFN', 'FF COTTON': 'FFC', 'E NYLON': 'EN' };
+function logoChoices(b) {
+  const L = (S.custLabels || {})[b.customerId] || {};
+  if (/^no\b/i.test(L.front || '')) return [];
+  const own = /customer/i.test(L.front || '');
+  const custId = own ? b.customerId : S.houseCustId;
+  if (!custId) return [];
+  const fibs = (L.fibers || []).map(f => FIBER_CODE[String(f).toUpperCase()] || String(f).toUpperCase());
+  const sheets = (S.labelSheets || []).filter(t => !fibs.length || t.fibers.some(f => fibs.includes(f)));
+  return sheets.map(t => ({ custId, tpl: t.code, label: t.fibers.includes('EN') ? 'E' : 'FF', desc: t.desc, own }));
+}
+function quickLabelBtns(b) {
+  if (!(S.labelSheets || []).length) return '';
+  const logos = logoChoices(b).map(c => `<button class="glove ghost ql" onclick="quickLogo(${c.custId}, '${esc(c.tpl)}', '${esc(c.label)}', event)" title="${esc(c.desc)} — a full sheet">\u{1F3F7}\uFE0F Logo labels \u00b7 ${esc(c.label)}</button>`).join('');
+  return `<div class="ql-row">${logos}<button class="glove ghost ql" onclick="quickNames(${b.woId}, event)" title="The colourway-name side for this order">\u{1F3F7}\uFE0F Name labels</button></div>`;
+}
+function quickLogo(custId, tpl, label, ev) {
+  if (ev) ev.stopPropagation();
+  startLabels(`${label} logo labels`, `Load your first sheet of ${label} labels, then print.`, `what=front&cust=${custId}&tpl=${encodeURIComponent(tpl)}`);
+}
+function quickNames(woId, ev) {
+  if (ev) ev.stopPropagation();
+  const b = (S.bins || []).find(x => x.woId === woId);
+  if (!b) return;
+  const items = b.itemList.map(it => ({ lineId: lineIdOfKey(it.key), name: it.name, qty: (it.qty || 0) + (it.hankQty || 0) }))
+    .filter(x => x.lineId);
+  S.qlPick = { woId, who: b.customerName, items: items.map(x => ({ ...x, on: x.qty > 0 })) };
+  S.qlJob = null; render();
+}
+function qlNamesGo() {
+  const P = S.qlPick; if (!P) return;
+  const sel = P.items.filter(x => x.on && x.qty > 0);
+  if (!sel.length) { showToast('Tick at least one colourway'); return; }
+  S.qlPick = null;
+  startLabels('Name labels', 'Load your first sheet of labels, then print. Spare spots print as labels with no name.',
+    'what=names&lines=' + sel.map(x => `${x.lineId}:${x.qty}`).join(','));
+}
+function startLabels(title, prompt, query) {
+  const old = document.getElementById('labelFrame'); if (old) old.remove();
+  S.qlJob = { title, prompt, state: 'loading', pdfs: [] };
+  window.__ssLabels = (m) => {
+    if (!S.qlJob) return;
+    if (m.ok) { S.qlJob.state = 'ready'; S.qlJob.pdfs = m.pdfs; }
+    else { S.qlJob.state = 'error'; S.qlJob.error = m.error; }
+    render();
+  };
+  const f = document.createElement('iframe');
+  f.id = 'labelFrame';
+  f.style.cssText = 'position:fixed;left:-10000px;top:0;width:900px;height:900px;border:0';
+  f.src = 'label-batch.html?embed=1&' + query;
+  document.body.appendChild(f);
+  render();
+}
+function qlPrint(i) {
+  const p = S.qlJob && S.qlJob.pdfs[i]; if (!p) return;
+  const w = window.open(p.url, '_blank');
+  p.done = true;
+  if (!w) p.blocked = true;   // pop-up blocked: show a link instead
+  render();
+}
+function qlClose() {
+  S.qlJob = null; S.qlPick = null;
+  setTimeout(() => { const f = document.getElementById('labelFrame'); if (f) f.remove(); }, 60000);
+  render();
+}
+function quickLabelModal() {
+  if (S.qlPick) {
+    const P = S.qlPick;
+    return `<div class="ql-back" onclick="qlClose()"><div class="ql-box" onclick="event.stopPropagation()">
+      <div class="ql-t">Name labels \u00b7 ${esc(P.who || '')}</div>
+      ${P.items.map((x, i) => `<label class="ql-it"><input type="checkbox" ${x.on ? 'checked' : ''} onchange="S.qlPick.items[${i}].on=this.checked">
+        <span>${esc(x.name)}</span><input type="number" min="0" value="${x.qty}" oninput="S.qlPick.items[${i}].qty=Math.max(0, Number(this.value)||0)"></label>`).join('')}
+      <div class="ql-btns"><button class="glove ghost" onclick="qlClose()">Cancel</button><button class="glove" onclick="qlNamesGo()">Next</button></div>
+    </div></div>`;
+  }
+  const J = S.qlJob; if (!J) return '';
+  const body = J.state === 'loading' ? `<div class="ql-p">${esc(J.prompt)}</div><div class="ql-wait">Getting the labels ready\u2026</div>`
+    : J.state === 'error' ? `<div class="ql-err">Couldn't make the labels: ${esc(J.error || '')}</div>`
+    : `<div class="ql-p"><b>${esc(J.prompt)}</b></div>` + J.pdfs.map((p, i) => `<div class="ql-pdf">
+        <button class="glove" onclick="qlPrint(${i})">\u{1F5A8} Print${J.pdfs.length > 1 ? ' sheet ' + (i + 1) : ''}</button>
+        ${p.blocked ? `<a href="${p.url}" target="_blank">open the labels</a>` : p.done ? '<span>\u2713 sent</span>' : ''}</div>`).join('');
+  return `<div class="ql-back" onclick="qlClose()"><div class="ql-box" onclick="event.stopPropagation()">
+    <div class="ql-t">${esc(J.title)}</div>${body}
+    <div class="ql-btns"><button class="glove ghost" onclick="qlClose()">Done</button></div></div></div>`;
+}
 
 /* ── Print bag sheets ───────────────────────────────────────────────────────
    One page per order: what belongs in that order's bag right now, with a
@@ -2779,6 +2928,15 @@ function showToast(msg) {
   t.classList.add('show');
   setTimeout(() => t.classList.remove('show'), 2400);
 }
+
+/* The label dialog lives in its own layer, drawn after every render. */
+const renderPage = render;
+render = function () {
+  renderPage();
+  let L = document.getElementById('qlLayer');
+  if (!L) { L = document.createElement('div'); L.id = 'qlLayer'; document.body.appendChild(L); }
+  L.innerHTML = quickLabelModal();
+};
 
 grist.ready({ requiredAccess: 'full' });
 loadEverything();
