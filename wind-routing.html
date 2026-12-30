@@ -189,13 +189,19 @@
   .st { font-size:12px; font-weight:700; padding:1px 7px; border-radius:10px; }
   .st.hank { background:#F6E7C8; color:#7A5A12; }
   .st.wound { background:#DDEBE3; color:#2D5A3D; }
-  .lot-more { border:1px solid #B9CFCD; background:#fff; border-radius:6px; padding:0 8px; font-size:15px; line-height:20px; cursor:pointer; color:#3F6B6B; }
-  .lot-more.on { background:#3F6B6B; color:#fff; }
   .lot-menu { margin:0 0 6px; padding:8px 10px; background:#fff; border:1px solid #CFE0DE; border-radius:8px; }
   .lm-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:3px 0; font-size:13px; }
   .lm-row input { width:64px; }
   .lm-hint { font-size:11px; color:#8B7D72; margin-top:2px; }
-  .lot-head { display:flex; justify-content:space-between; font-size:11px; font-weight:700; letter-spacing:.06em;
+  .st-pair { display:inline-flex; gap:3px; }
+  .st-pair .st { border:1px solid transparent; cursor:pointer; font-family:inherit; }
+  .st.off { background:#F1EEEA !important; color:#B5AA9E !important; border-color:#E3DDD6; font-weight:600; }
+  .st.match { background:#E4E0F3; color:#4B3F7A; }
+  .lot-pick { width:17px; height:17px; accent-color:#3F6B6B; }
+  .match-btn { font-size:11px; font-weight:700; letter-spacing:0; text-transform:none; padding:3px 10px; border-radius:6px;
+    border:1.5px solid #6A5CA0; color:#4B3F7A; background:#fff; cursor:pointer; }
+  .match-btn:disabled { border-color:#D9D3CC; color:#B5AA9E; cursor:default; }
+  .lot-head { display:flex; justify-content:space-between; align-items:center; font-size:11px; font-weight:700; letter-spacing:.06em;
     text-transform:uppercase; color:#8B7D72; padding:2px 4px 4px; }
   .lot-line { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 0; border-bottom:1px solid #D6E5E4; }
   .lot-line:last-of-type { border-bottom:none; }
@@ -384,6 +390,7 @@ async function loadEverything() {
       broken: opt(['Broken_Spools', 'Broken_Spool_Count']),
       date: opt(['Date_Dyed']),
       bin: opt(['Storage_Bin']),
+      match: opt(['Match_Group']),
     }, missing);
     const REC = resolveCols(recipesT, 'Recipes', {
       name: ['Recipe_Name'], fiber: opt(['Fiber_Type']), sku: opt(['SKU_Base']),
@@ -561,6 +568,8 @@ async function loadEverything() {
         stock,
         bin: LOT.bin ? (binById[getRefId(columnAsArray(lotsT, LOT.bin)[i])] || '') : '',
         hankEst: row.hank, onHand: row.onHand,
+        vendor, store,
+        match: LOT.match ? String(columnAsArray(lotsT, LOT.match)[i] || '') : '',
         fiberName: LOT.fiber ? (columnAsArray(lotsT, LOT.fiber)[i] || recipe.fiber || '') : (recipe.fiber || ''),
         row,
       });
@@ -732,6 +741,7 @@ function onSearch(v) {
 
 function selectLine(id) {
   S.stockBinPick = undefined;   // recomputed for each colourway
+  S.matchPick = null; S.woundAsk = null;
   S.selected = S.selected === id ? null : id;
   // pre-fill draw suggestion: one pot that covers the line, else oldest first
   if (S.selected != null) {
@@ -758,8 +768,13 @@ function suggestDraw(l) {
   const take = (lot, want) => lotState(lot).hank > 0 ? (lot.freshDry || 0) + (lot.stock || 0) : Math.min(lot.stock || 0, want);
   const one = lots.find(lot => (lot.freshDry || 0) + (lot.stock || 0) >= need);
   if (one) return [{ lot: one, qty: take(one, need) }];
+  // Matched dye lots count as one: fill from a group that has enough, oldest first.
+  const groups = {};
+  lots.forEach(lot => { if (lot.match) (groups[lot.match] = groups[lot.match] || []).push(lot); });
+  const g = Object.values(groups).find(gl => gl.reduce((n, x) => n + (x.freshDry || 0) + (x.stock || 0), 0) >= need);
+  const pool = g || lots;
   let left = need; const out = [];
-  for (const lot of lots) {
+  for (const lot of pool) {
     if (left <= 0) break;
     const q = take(lot, left);
     out.push({ lot, qty: q }); left -= q;
@@ -2079,25 +2094,75 @@ function lotState(lot) {
   const hankInStock = Math.min(lot.hankEst || 0, lot.stock || 0);
   return { hank: (lot.freshDry || 0) + (lot.freshWet || 0) + hankInStock, wound: Math.max(0, (lot.stock || 0) - hankInStock) };
 }
-function toggleLotMenu(lotId, ev) {
-  if (ev) ev.stopPropagation();
-  S.lotMenu = S.lotMenu === lotId ? null : lotId; S.lotArm = null;
+/* ── Matching dye lots ──────────────────────────────────────────────────
+   Tick lots that came out the same colour and press Match dye lots. They share
+   a Match_Group (nothing else changes), so one order can be filled from them
+   together. Untick and press Update dye lots to change or undo it. */
+function lotsOf(lineId) { const l = S.lines.find(x => x.lineId === lineId); return l ? (l.lots || []).filter(lot => ((lot.freshDry || 0) + (lot.stock || 0)) > 0) : []; }
+function pickMatch(lineId, lotId, on) {
+  if (!S.matchPick) S.matchPick = new Set(lotsOf(lineId).filter(x => x.match).map(x => x.lotId));
+  on ? S.matchPick.add(lotId) : S.matchPick.delete(lotId);
   render();
 }
-function lotMenuHtml(l, lot) {
-  const { hank } = lotState(lot);
-  // Only lots in the same state can be one lot: hank with hank, wound with wound.
-  const isHank = x => lotState(x).hank > 0;
-  const others = (l.lots || []).filter(o => o.lotId !== lot.lotId && ((o.freshDry || 0) + (o.stock || 0)) > 0 && isHank(o) === isHank(lot));
-  const windRow = hank > 0 ? `<div class="lm-row"><span>\u{1F9F5} Hank wound into</span>
-      <input type="number" min="0" id="lm-wound" value="${hank}" onclick="event.stopPropagation()">
-      <span>spools</span><button class="glove" onclick="lotWound(${lot.lotId}, event)">Save</button></div>` : '';
-  const sameRow = others.length ? `<div class="lm-row"><span>\u{1F517} Same colour as</span>${others.map(o => {
-      const key = lot.lotId + '>' + o.lotId;
-      return `<button class="glove ${S.lotArm === key ? 'danger' : 'ghost'}" onclick="lotCombine(${lot.lotId}, ${o.lotId}, event)">${
-        S.lotArm === key ? 'Tap again to combine' : esc(o.lotNumber)}</button>`; }).join('')}</div>
-      <div class="lm-hint">Combining makes them one lot (the older number), so orders can be filled from it as one.</div>` : '';
-  return `<div class="lot-menu" onclick="event.stopPropagation()">${windRow}${sameRow || ''}${!windRow && !sameRow ? '<div class="lm-hint">Nothing to change on this lot.</div>' : ''}</div>`;
+function matchButtonHtml(l) {
+  const lots = lotsOf(l.lineId);
+  if (lots.length < 2) return '<span></span>';
+  const had = new Set(lots.filter(x => x.match).map(x => x.lotId));
+  const pick = S.matchPick || had;
+  const same = pick.size === had.size && [...pick].every(id => had.has(id));
+  const label = had.size ? 'Update dye lots' : 'Match dye lots';
+  const ok = !same && (pick.size >= 2 || (had.size && pick.size < 2));
+  return `<button class="match-btn" ${ok ? '' : 'disabled'} onclick="saveMatch(${l.lineId}, event)" title="Ticked lots came out the same colour">\u{1F517} ${label}</button>`;
+}
+async function saveMatch(lineId, ev) {
+  if (ev) ev.stopPropagation();
+  if (S.committing) return;
+  const lots = lotsOf(lineId);
+  const pick = S.matchPick || new Set();
+  // Keep an existing group's name when there is one, so other lots in it stay matched.
+  const existing = (lots.find(x => x.match && pick.has(x.lotId)) || lots.find(x => x.match) || {}).match;
+  const group = pick.size >= 2 ? (existing || ('M' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + '-' + Math.min(...pick))) : '';
+  const ids = [], vals = [];
+  lots.forEach(x => {
+    const want = pick.has(x.lotId) ? group : (x.match === existing ? '' : x.match);
+    if (want !== (x.match || '')) { ids.push(x.lotId); vals.push(want); }
+  });
+  if (!ids.length) return;
+  S.committing = true;
+  try {
+    await grist.docApi.applyUserActions([['BulkUpdateRecord', 'Production_Lots', ids, { Match_Group: vals }]]);
+    showToast(group ? `${pick.size} dye lots matched` : 'Dye lots unmatched');
+    S.matchPick = null;
+    await loadEverything();
+    refillDraw();
+  } catch (e) { showToast('Not saved: ' + (e.message || e)); }
+  finally { S.committing = false; }
+}
+
+/* Hank / Wound: tap the state that's true. Wound asks how many spools it
+   really made, so missing or extra spools are accounted for. Back to Hank
+   undoes a wrong tap (blocked while spools are listed on a store). */
+function setLotState(lotId, want, ev) {
+  if (ev) ev.stopPropagation();
+  const lot = S.lines.flatMap(l => l.lots || []).find(x => x.lotId === lotId);
+  if (!lot) return;
+  const isHank = lotState(lot).hank > 0;
+  if (want === 'wound') { if (isHank) { S.woundAsk = S.woundAsk === lotId ? null : lotId; render(); } return; }
+  if (!isHank) lotToHank(lotId);
+}
+async function lotToHank(lotId) {
+  if (S.committing) return;
+  S.committing = true;
+  try {
+    const L = await freshLot(lotId);
+    if (L.g('Vendor_Stock_Spools') || L.g('Store_Stock_Spools')) { showToast('Some of this lot is listed on a store — take the listing off first'); return; }
+    const n = L.g('On_Hand_Spools');
+    await grist.docApi.applyUserActions([['UpdateRecord', 'Production_Lots', lotId, { On_Hand_Spools: 0,
+      Notes: (L.notes ? L.notes + '\n' : '') + `${dayTag()} set back to hank (${n} spools were marked wound)` }]]);
+    showToast(`${L.num}: back to hank`);
+    await loadEverything(); refillDraw();
+  } catch (e) { showToast('Not saved: ' + (e.message || e)); }
+  finally { S.committing = false; }
 }
 
 // After a lot changes, suggest the draw again for the open line.
@@ -2135,48 +2200,10 @@ async function lotWound(lotId, ev) {
       Notes: (L.notes ? L.notes + '\n' : '') + `${dayTag()} hank wound: ${got} spools` };
     await grist.docApi.applyUserActions([['UpdateRecord', 'Production_Lots', lotId, f]]);
     showToast(`${L.num}: ${got} wound`);
-    S.lotMenu = null;
+    S.woundAsk = null;
     await loadEverything();
     refillDraw();
   } catch (e) { showToast('Not saved: ' + (e.message || e)); }
-  finally { S.committing = false; }
-}
-
-/* Two pots came out the same: fold one into the other. The older lot keeps its
-   number and bin; the counts, allocations and open tasks of the newer one move
-   onto it, and the newer one is left empty with a note saying where it went. */
-async function lotCombine(aId, bId, ev) {
-  if (ev) ev.stopPropagation();
-  const key = aId + '>' + bId;
-  if (S.lotArm !== key) { S.lotArm = key; render(); setTimeout(() => { if (S.lotArm === key) { S.lotArm = null; render(); } }, 4000); return; }
-  if (S.committing) return;
-  S.committing = true; S.lotArm = null;
-  try {
-    const A = await freshLot(aId), B = await freshLot(bId);
-    const T = A.lotsT;
-    const da = Number((T.Date_Dyed || [])[A.i]) || 0, db = Number((T.Date_Dyed || [])[B.i]) || 0;
-    const [keep, gone] = (db && da && db < da) || (da === db && bId < aId) ? [B, A] : [A, B];
-    const keepId = T.id[keep.i], goneId = T.id[gone.i];
-    const SUM = ['Spools_Made', 'On_Hand_Spools', 'Hank_Est_Spools', 'Vendor_Stock_Spools', 'Store_Stock_Spools', 'Broken_Spools', 'Total_Yards_Made'];
-    const kf = {}, gf = {};
-    SUM.forEach(c => { if (T[c]) { kf[c] = keep.g(c) + gone.g(c); gf[c] = 0; } });
-    kf.Notes = (keep.notes ? keep.notes + '\n' : '') + `${dayTag()} combined with ${gone.num} (same colour)`;
-    gf.Notes = (gone.notes ? gone.notes + '\n' : '') + `${dayTag()} combined into ${keep.num} — counts moved there`;
-    const acts = [['UpdateRecord', 'Production_Lots', keepId, kf], ['UpdateRecord', 'Production_Lots', goneId, gf]];
-    const aT = A.aT;
-    const moveA = (aT.id || []).filter((id, j) => getRefId(aT.Lot[j]) === goneId);
-    if (moveA.length) acts.push(['BulkUpdateRecord', 'Lot_Allocations', moveA, { Lot: moveA.map(() => keepId) }]);
-    try {
-      const wt = await grist.docApi.fetchTable('Worker_Tasks');
-      const moveT = (wt.id || []).filter((id, j) => getRefId((wt.Lot || [])[j]) === goneId);
-      if (moveT.length) acts.push(['BulkUpdateRecord', 'Worker_Tasks', moveT, { Lot: moveT.map(() => keepId) }]);
-    } catch (e) { /* no Worker_Tasks table: nothing to move */ }
-    await grist.docApi.applyUserActions(acts);
-    showToast(`${gone.num} combined into ${keep.num}`);
-    S.lotMenu = null;
-    await loadEverything();
-    refillDraw();
-  } catch (e) { showToast('Not combined: ' + (e.message || e)); }
   finally { S.committing = false; }
 }
 
@@ -2190,19 +2217,28 @@ function fillPanel(l) {
   const lotRows = lotsWithSpools.map(lot => {
     const cap = lot.freshDry + lot.stock;
     const { hank, wound } = lotState(lot);
+    const isHank = hank > 0;
+    const checked = S.matchPick ? S.matchPick.has(lot.lotId) : !!lot.match;
     return `
       <div class="lot-line">
         <div class="lot-line-info">
+          <input type="checkbox" class="lot-pick" ${checked ? 'checked' : ''} onclick="event.stopPropagation()" onchange="pickMatch(${l.lineId}, ${lot.lotId}, this.checked)" title="Tick lots that came out the same colour">
           ${lot.bin ? `<span class="lot-bin">${esc(lot.bin)}</span>` : `<span class="lot-bin lot-bin-none">no bin</span>`}
           <span class="lot-line-no">${esc(lot.lotNumber)}</span>
-          ${hank ? `<span class="st hank" title="Not wound yet — estimated spools. Once started it's wound to the end.">Hank ~${hank + wound}</span>`
-                 : `<span class="st wound" title="Wound spools">Wound ${wound}</span>`}
-          <button class="lot-more ${S.lotMenu === lot.lotId ? 'on' : ''}" onclick="toggleLotMenu(${lot.lotId}, event)" title="Wound the hank, or combine with another lot">\u22EF</button>
+          ${lot.match ? `<span class="st match" title="Matched dye lots (${esc(lot.match)}): same colour, can fill one order together">\u{1F517} matched</span>` : ''}
+          <span class="st-pair" onclick="event.stopPropagation()">
+            <button class="st hank ${isHank ? 'on' : 'off'}" onclick="setLotState(${lot.lotId}, 'hank', event)" title="Not wound yet">Hank${isHank ? ' ~' + (hank + wound) : ''}</button>
+            <button class="st wound ${isHank ? 'off' : 'on'}" onclick="setLotState(${lot.lotId}, 'wound', event)" title="Wound into spools">Wound${isHank ? '' : ' ' + wound}</button>
+          </span>
         </div>
         <input type="number" min="0" id="draw-${lot.lotId}" data-cap="${cap}"
                value="${S.draw[lot.lotId] || 0}" oninput="onDraw(${lot.lotId}, ${cap})">
       </div>
-      ${S.lotMenu === lot.lotId ? lotMenuHtml(l, lot) : ''}`;
+      ${S.woundAsk === lot.lotId ? `<div class="lot-menu" onclick="event.stopPropagation()"><div class="lm-row">
+        <span>How many spools did it wind into?</span>
+        <input type="number" min="0" id="lm-wound" value="${hank + wound}">
+        <button class="glove" onclick="lotWound(${lot.lotId}, event)">Save</button>
+        <button class="glove ghost" onclick="S.woundAsk = null; render()">Cancel</button></div></div>` : ''}`;
   }).join('');
 
 
@@ -2214,7 +2250,7 @@ function fillPanel(l) {
 
   return `
     <div class="fill-panel">
-      <div class="lot-head"><span>Take from</span><span>how many</span></div>
+      <div class="lot-head"><span>Take from</span>${matchButtonHtml(l)}<span>how many</span></div>
       ${lotRows}
       ${brokenHtml}
       ${stockHtml}
