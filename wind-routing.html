@@ -722,36 +722,40 @@ function onSearch(v) {
 function selectLine(id) {
   S.stockBinPick = undefined;   // recomputed for each colourway
   S.selected = S.selected === id ? null : id;
-  // pre-fill draw suggestion: oldest dry lots + stock first, up to outstanding
+  // pre-fill draw suggestion: one pot that covers the line, else oldest first
   if (S.selected != null) {
     const line = S.lines.find(l => l.lineId === id);
     S.draw = {};
-    if (line) {
-      let need = line.outstanding;
-      for (const lot of line.lots) {
-        if (need <= 0) break;
-        const avail = lot.freshDry + lot.stock;
-        if (avail <= 0) continue;
-        const take = Math.min(avail, need);
-        S.draw[lot.lotId] = take;
-        need -= take;
-      }
-    }
+    if (line) suggestDraw(line).forEach(d => { S.draw[d.lot.lotId] = d.qty; });
   }
   render();
 }
 
 /* The bins the spools come from, in the same order the fill panel pre-picks
    (oldest lots first, until the line is covered), so the big chip is where to walk. */
+/* Which lots to wind a line from. One pot per order when one pot has enough —
+   spools from one pot match each other. The oldest pot that covers the whole
+   line wins, so stock still rotates. Only when no single pot has enough is it
+   spread across pots, oldest first. */
+function suggestDraw(l) {
+  const lots = (l.lots || []).filter(lot => ((lot.freshDry || 0) + (lot.stock || 0)) > 0);
+  const need = l.outstanding || 0;
+  if (need <= 0) return [];
+  const one = lots.find(lot => (lot.freshDry || 0) + (lot.stock || 0) >= need);
+  if (one) return [{ lot: one, qty: need }];
+  let left = need; const out = [];
+  for (const lot of lots) {
+    if (left <= 0) break;
+    const q = Math.min((lot.freshDry || 0) + (lot.stock || 0), left);
+    out.push({ lot, qty: q }); left -= q;
+  }
+  return out;
+}
+
 function lineBinsHtml(l) {
-  let need = l.outstanding;
   const bins = [];
   let noBin = false;
-  for (const lot of l.lots || []) {
-    if (need <= 0) break;
-    const avail = (lot.freshDry || 0) + (lot.stock || 0);
-    if (avail <= 0) continue;
-    need -= avail;
+  for (const { lot } of suggestDraw(l)) {
     if (lot.bin) { if (!bins.includes(lot.bin)) bins.push(lot.bin); } else noBin = true;
   }
   if (!bins.length) return noBin ? `<span class="line-bins"><span class="line-bin none" title="Lot has no storage bin">dry rack</span></span>` : '';
