@@ -163,6 +163,10 @@
   .line-card.active { border-color:var(--teal); background:var(--teal-light); }
   .line-card.not-ready { opacity:.7; cursor:default; background:#FBF9F5; }
   /* Where to go, readable from across the room without opening the card. */
+  .lab-req { margin: 2px 12px 8px; padding: 6px 10px; border-radius: 6px; background: #F3EFE9; color: #5C4F45; font-size: 13px; }
+  .lab-req.special { background: #FFF4D6; border: 1px solid #E2C46A; color: #3D3229; }
+  .lab-req .hl b { background: #3D3229; color: #fff; padding: 0 5px; border-radius: 3px; }
+  .lab-req .lab-notes { margin-top: 3px; font-weight: 600; }
   .line-bins { display:flex; gap:4px; flex:none; align-items:center; margin-left:auto; margin-right:12px; }
   .line-bin { font-family:'DM Mono', ui-monospace, monospace; font-size:22px; font-weight:700; line-height:1.1;
     padding:3px 10px; border-radius:6px; background:#2F5D62; color:#fff; letter-spacing:.02em; }
@@ -181,11 +185,13 @@
   .tag.past { background:#F5D8DC; color:#A01830; }
   .tag.bump { background:#FBECC9; color:#8B6A00; }
   .fill-panel { background:var(--teal-light); border:1px solid var(--teal); border-radius:6px; padding:9px; margin:-2px 0 6px; }
+  .lot-head { display:flex; justify-content:space-between; font-size:11px; font-weight:700; letter-spacing:.06em;
+    text-transform:uppercase; color:#8B7D72; padding:2px 4px 4px; }
   .lot-line { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 0; border-bottom:1px solid #D6E5E4; }
   .lot-line:last-of-type { border-bottom:none; }
-  .lot-line-info { display:flex; flex-direction:column; }
-  .lot-line-no { font-weight:700; font-size:12px; }
-  .lot-line-src { font-size:10px; color:#5B7B7B; }
+  .lot-line-info { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .lot-line-no { font-weight:700; font-size:13px; }
+  .lot-line-src { font-size:12px; color:#5B7B7B; }
   /* The bin chip is the thing someone reads from across the room before
      walking to a shelf, so it is deliberately louder than the lot number. */
   .lot-bin {
@@ -425,6 +431,8 @@ async function loadEverything() {
     }, missing);
     const CUST = resolveCols(custT, 'Customers', {
       name: opt(['Customer_Name']), code: opt(['Code', 'Customer_Code', 'Vendor_Code']),
+      front: opt(['Label_Front_Logo', 'Front_Label_Logo']), back: opt(['Label_Back_Style', 'Back_Label_Style']),
+      labelNotes: opt(['Label_Notes']),
     }, missing);
 
     if (missing.length) {
@@ -449,6 +457,14 @@ async function loadEverything() {
     });
     const recipeIdBySku = {};
     Object.entries(recipeById).forEach(([id, r]) => { if (r.sku) recipeIdBySku[r.sku] = Number(id); });
+
+    // What each customer's spools get labelled with (Customers: Label_Front_Logo,
+    // Label_Back_Style, Label_Notes) — shown on their box at the label table.
+    S.custLabels = {};
+    (custT.id || []).forEach((id, i) => {
+      const g = c => c ? String(columnAsArray(custT, c)[i] || '').trim() : '';
+      S.custLabels[id] = { front: g(CUST.front), back: g(CUST.back), notes: g(CUST.labelNotes) };
+    });
 
     // Customers
     const custIdByName = {};
@@ -598,6 +614,7 @@ async function loadEverything() {
       const b = binsByWo[meta.woId] = binsByWo[meta.woId] || {
         woId: meta.woId, orderNumber: info.orderNumber || '',
         customerName: info.customerName || '', customerCode: info.customerCode || '',
+        customerId: info.customerId || null,
         items: {}, total: 0, hank: 0,
       };
       // One row per order line, because that is one colorway going into the box.
@@ -1317,10 +1334,29 @@ function binsHtml(withTitle) {
             ? `<button class="glove ghost" ${lock ? dis : `onclick="markPacked(${b.woId}, null)" title="Mark all ${openItems} remaining colorways labelled and boxed"`}>All ${openItems} done</button>` : ''}`;
           })()}
         </div>
+        ${labelReqHtml(b.customerId)}
         ${S.photos ? SSPhotos.orderBanner(S.photos.order(b.woId)) : ''}
         <div class="bin-items">${rows}${hiddenN > 0 ? `<div class="bin-item" style="color:#8B7D72;font-size:12px;font-style:italic">+ ${hiddenN} other colourway${hiddenN === 1 ? '' : 's'} in this order — search the customer to see them all</div>` : ''}</div>
       </div>`;
   }).join('');
+}
+
+/* The labels this customer's spools need, from their Customers row. Plain
+   Squirrely Stash labels are the default and stay quiet; anything else (their
+   logo, a barcode, no labels at all, custom notes) is what the labeller must
+   not miss. */
+function labelReqHtml(custId) {
+  const L = (S.custLabels || {})[custId];
+  if (!L || (!L.front && !L.back && !L.notes)) return '';
+  const none = /^no\b/i;
+  if (none.test(L.front) && none.test(L.back)) {
+    return `<div class="lab-req special">\u{1F6AB} <b>No labels</b>${L.notes ? ` &middot; ${esc(L.notes)}` : ''}</div>`;
+  }
+  const plainFront = /squirrely/i.test(L.front), plainBack = /^colou?rway name$/i.test(L.back);
+  const special = !plainFront || !plainBack || !!L.notes;
+  const part = (k, v, plain) => v ? `<span class="${plain ? '' : 'hl'}">${k}: <b>${esc(v)}</b></span>` : '';
+  return `<div class="lab-req${special ? ' special' : ''}">\u{1F3F7}\uFE0F ${[part('Front', L.front, plainFront), part('Back', L.back, plainBack)].filter(Boolean).join(' &middot; ')}${
+    L.notes ? `<div class="lab-notes">${esc(L.notes)}</div>` : ''}</div>`;
 }
 
 /* Three views rather than one long scroll. The worker doing the labelling only
@@ -2015,39 +2051,38 @@ function fillPanel(l) {
   const isHand = /hand/i.test(l.method);
   const lotsWithSpools = l.lots.filter(lot => (lot.freshDry + lot.stock) > 0);
   const usedLots = lotsWithSpools.filter(lot => (S.draw[lot.lotId] || 0) > 0).length;
+  /* One row per lot: where it is, how much of it there is, and how many you're
+     taking. "Dry rack" used to mean "dyed but not wound yet", which read as a
+     place and was wrong for thread already put away in a bin. */
   const lotRows = lotsWithSpools.map(lot => {
     const cap = lot.freshDry + lot.stock;
-    const src = lot.stock > 0 && lot.freshDry === 0 ? 'back stock'
-      : (lot.stock > 0 ? `${lot.freshDry} dry + ${lot.stock} stock` : 'dry rack');
+    const what = lot.stock > 0 && lot.freshDry === 0 ? `${lot.stock} wound`
+      : (lot.stock > 0 ? `${lot.freshDry} to wind + ${lot.stock} wound` : `${lot.freshDry} to wind`);
     return `
       <div class="lot-line">
         <div class="lot-line-info">
-          <span class="lot-line-no">${esc(lot.lotNumber)}</span>
           ${lot.bin ? `<span class="lot-bin">${esc(lot.bin)}</span>` : `<span class="lot-bin lot-bin-none">no bin</span>`}
-          <span class="lot-line-src">${src} · ${cap} avail</span>
+          <span class="lot-line-no">${esc(lot.lotNumber)}</span>
+          <span class="lot-line-src">has ${what}</span>
         </div>
         <input type="number" min="0" id="draw-${lot.lotId}" data-cap="${cap}"
                value="${S.draw[lot.lotId] || 0}" oninput="onDraw(${lot.lotId}, ${cap})">
       </div>`;
   }).join('');
 
-  const mixWarn = (isHand && usedLots > 1)
-    ? `<div class="mix-warn">Mixing ${usedLots} lots on a hand-dyed order — check they match before winding.</div>` : '';
 
   const brokenHtml = S.brokenCol
     ? `<div class="extra-row"><span>Broken / tied-off spools</span><input type="number" min="0" id="broken-qty" value="0" oninput="updateTally()"></div>`
     : '';
-  const stockHtml = `<div class="extra-row stock"><span>Anything over the order goes to <strong>vendor back stock</strong></span><span class="stock-auto" id="stock-auto">0</span></div>`
-    + `<div id="bin-choice-slot">${binChoiceHtml(l)}</div>`
+  const stockHtml = `<div id="bin-choice-slot">${binChoiceHtml(l)}</div>`
     + `<div id="short-help-slot"></div>`;
 
   return `
     <div class="fill-panel">
+      <div class="lot-head"><span>Take from</span><span>how many</span></div>
       ${lotRows}
-      ${mixWarn}
       ${brokenHtml}
       ${stockHtml}
-      ${photoPromptHtml(l.lineId)}
       <div id="tally" class="tally ok"></div>
       <button class="go" id="confirmBtn" onclick="confirmWind()">✓ Wind &amp; bag for ${esc(l.customerName || 'order')}</button>
       ${flagPanelHtml(l)}
