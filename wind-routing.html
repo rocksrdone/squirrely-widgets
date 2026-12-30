@@ -164,6 +164,33 @@
   .line-card.active { border-color:var(--teal); background:var(--teal-light); }
   .line-card.not-ready { opacity:.7; cursor:default; background:#FBF9F5; }
   /* Where to go, readable from across the room without opening the card. */
+  #printArea { display:none; }
+  @media print {
+    body.printing-bags > *:not(#printArea) { display:none !important; }
+    body.printing-bags #printArea { display:block; }
+    @page { size: letter; margin: .3in; }
+  }
+  #printArea .obag { page-break-after: always; padding: .1in 0; font-family: Arial, Helvetica, sans-serif; color:#000; }
+  #printArea .obag:last-child { page-break-after: auto; }
+  #printArea .obh { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; border-bottom:3px solid #000; padding-bottom:8px; }
+  #printArea .obt { font-size:26px; font-weight:bold; }
+  #printArea .obs { font-size:12px; color:#333; margin-top:2px; }
+  #printArea .obb { border:2px solid #000; padding:4px 12px; text-align:center; }
+  #printArea .obb b { font-size:22px; letter-spacing:1px; }
+  #printArea .cp { font-size:9px; text-transform:uppercase; letter-spacing:1px; color:#555; }
+  #printArea .obtab { width:100%; border-collapse:collapse; margin-top:10px; font-size:13px; }
+  #printArea .obtab th { text-align:left; font-size:10px; text-transform:uppercase; letter-spacing:.8px; color:#444; border-bottom:1.5px solid #000; padding:4px; }
+  #printArea .obtab td { border-bottom:1px solid #BBB; padding:5px 4px; vertical-align:top; }
+  #printArea .obtab .n { text-align:right; width:.7in; }
+  #printArea .obtab .run { font-weight:bold; font-size:15px; }
+  #printArea .obtab .tk { width:.3in; }
+  #printArea .obtab .lots { font-size:11.5px; }
+  #printArea .cb { display:inline-block; width:14px; height:14px; border:1.5px solid #000; }
+  #printArea .st { font-weight:bold; }
+  #printArea .obf { margin-top:10px; font-size:15px; }
+  #printArea .obl { margin-top:8px; font-size:11.5px; line-height:1.45; }
+  #printArea .dimt { color:#666; }
+  .print-bar { display:flex; justify-content:flex-end; margin:0 0 8px; }
   .lab-req { margin: 2px 12px 8px; padding: 6px 10px; border-radius: 6px; background: #F3EFE9; color: #5C4F45; font-size: 13px; }
   .lab-req.special { background: #FFF4D6; border: 1px solid #E2C46A; color: #3D3229; }
   .lab-req .hl b { background: #3D3229; color: #fff; padding: 0 5px; border-radius: 3px; }
@@ -1322,7 +1349,8 @@ function printStockTags() {
 function binsHtml(withTitle) {
   const list = S.bins.filter(binMatch);
   if (!list.length) return '';
-  return (withTitle ? `<div class="section-title">Step 2 — label &amp; box</div>` : '') + list.map(b => {
+  const printAll = `<div class="print-bar"><button class="glove ghost" onclick="printBagSheets([${list.map(b => b.woId).join(',')}], event)" title="One page per order listed below — what belongs in each bag">\u{1F5A8} Print bag sheets (${list.length})</button></div>`;
+  return (withTitle ? `<div class="section-title">Step 2 — label &amp; box</div>` : '') + printAll + list.map(b => {
     // Buttons are verbs (what pressing this does); chips are past tense (what
     // already happened). The old wording used "In box ✓" for both, so the same
     // words meant "do this" on one row and "done" on the next.
@@ -1374,7 +1402,7 @@ function binsHtml(withTitle) {
                would mark colourways nobody can see. */
             const lock = hiddenN > 0;
             const dis = lock ? ` disabled title="Clear the search (or search the customer) to use this — it would also mark the ${hiddenN} colourway${hiddenN === 1 ? '' : 's'} not shown"` : '';
-            return `${openItems > 1
+            return `<button class="glove ghost" onclick="printBagSheets([${b.woId}], event)" title="Print this order's bag sheet">\u{1F5A8}</button>${openItems > 1
             ? `<button class="glove ghost" ${lock ? dis : `onclick="markPacked(${b.woId}, null)" title="Mark all ${openItems} remaining colorways labelled and boxed"`}>All ${openItems} done</button>` : ''}`;
           })()}
         </div>
@@ -1401,6 +1429,71 @@ function labelReqHtml(custId) {
   const part = (k, v, plain) => v ? `<span class="${plain ? '' : 'hl'}">${k}: <b>${esc(v)}</b></span>` : '';
   return `<div class="lab-req${special ? ' special' : ''}">\u{1F3F7}\uFE0F ${[part('Front', L.front, plainFront), part('Back', L.back, plainBack)].filter(Boolean).join(' &middot; ')}${
     L.notes ? `<div class="lab-notes">${esc(L.notes)}</div>` : ''}</div>`;
+}
+
+
+/* ── Print bag sheets ───────────────────────────────────────────────────────
+   One page per order: what belongs in that order's bag right now, with a
+   running total, what's still to come and what's already boxed. Read fresh
+   from Grist at the moment of printing, so it reflects any corrections. */
+async function printBagSheets(woIds, ev) {
+  if (ev) ev.stopPropagation();
+  if (!woIds || !woIds.length) { showToast('No orders listed to print'); return; }
+  showToast('Preparing bag sheets…');
+  try {
+    const [wolT, aT, lotsT, recT, woT] = await Promise.all(['Work_Order_Lines', 'Lot_Allocations', 'Production_Lots', 'Recipes', 'Work_Orders']
+      .map(t => grist.docApi.fetchTable(t)));
+    const recName = {}; (recT.id || []).forEach((id, i) => { recName[id] = recT.Recipe_Name[i] || ''; });
+    const lotNo = {}; (lotsT.id || []).forEach((id, i) => { lotNo[id] = lotsT.Lot_Number[i] || ''; });
+    const byLine = {};
+    (aT.id || []).forEach((id, i) => {
+      const ln = getRefId(aT.Work_Order_Line[i]); if (!ln) return;
+      (byLine[ln] = byLine[ln] || []).push({ lot: lotNo[getRefId(aT.Lot[i])] || '', qty: Number(aT.Qty_Spools[i]) || 0, b: allocBucket(String(aT.Status[i] || '')), st: String(aT.Status[i] || '') });
+    });
+    const pages = woIds.map(woId => {
+      const wi = (woT.id || []).indexOf(woId);
+      const b = (S.bins || []).find(x => x.woId === woId) || {};
+      const cust = wi >= 0 ? (woT.Customer_Name[wi] || '') : (b.customerName || '');
+      const num = wi >= 0 ? (woT.Order_Number[wi] || '') : (b.orderNumber || '');
+      const lines = [];
+      (wolT.id || []).forEach((id, i) => {
+        if (getRefId(wolT.Work_Order[i]) !== woId) return;
+        const need = Number(wolT.Qty_Needed[i]) || 0; if (need <= 0) return;
+        const al = byLine[id] || [];
+        const boxed = al.filter(a => a.b === 'boxed').reduce((t, a) => t + a.qty, 0);
+        const bag = al.filter(a => a.b !== 'boxed');
+        const inBag = bag.reduce((t, a) => t + a.qty, 0);
+        lines.push({ name: recName[getRefId(wolT.Recipe[i])] || '(no colourway)', need, boxed, inBag,
+          lots: bag.map(a => `${esc(a.lot)} &times;${a.qty}${/unwound|hank/i.test(a.st) ? ' (hank)' : ''}`) });
+      });
+      lines.sort((x, y) => ((y.inBag > 0) - (x.inBag > 0)) || x.name.localeCompare(y.name));
+      let run = 0;
+      const rows = lines.filter(l => l.inBag).map(l => {
+        run += l.inBag;
+        const short = l.inBag + l.boxed < l.need ? ` <span class="st">short ${l.need - l.inBag - l.boxed}</span>` : '';
+        return `<tr><td class="tk"><span class="cb"></span></td><td><b>${esc(l.name)}</b></td><td class="n">${l.need}</td><td class="n">${l.inBag}</td><td class="n run">${run}</td><td class="lots">${l.lots.join(' &middot; ')}${short}</td></tr>`;
+      }).join('');
+      const later = lines.filter(l => !l.inBag && l.boxed < l.need);
+      const gone = lines.filter(l => !l.inBag && l.boxed >= l.need);
+      const L = (S.custLabels || {})[b.customerId];
+      const labels = L && (L.front || L.back || L.notes) ? `<div class="obl"><b>Labels:</b> ${[L.front && 'Front: ' + esc(L.front), L.back && 'Back: ' + esc(L.back)].filter(Boolean).join(' &middot; ')}${L.notes ? ' &middot; ' + esc(L.notes) : ''}</div>` : '';
+      const bin = b.customerCode && num ? `O-${String(b.customerCode).toUpperCase()}-${String(num).replace(/^#/, '')}` : '';
+      return `<div class="obag"><div class="obh">
+          <div><div class="obt">${esc(cust || 'Order')}</div><div class="obs">Order ${esc(num)} &middot; what belongs in this bag &middot; printed ${esc(new Date().toLocaleString())}</div></div>
+          <div class="obb"><div class="cp">order bin</div><b>${esc(bin || '\u2014')}</b></div></div>
+        ${labels}
+        <table class="obtab"><tr><th></th><th>colourway</th><th class="n">ordered</th><th class="n">in bag</th><th class="n">running total</th><th>lot(s)</th></tr>${rows || '<tr><td></td><td colspan="5">Nothing in the bag yet.</td></tr>'}</table>
+        ${later.length ? `<div class="obl"><b>Still to come (${later.length}):</b> ${later.map(l => `${esc(l.name)} &times;${l.need - l.boxed}`).join(' &middot; ')}</div>` : ''}
+        ${gone.length ? `<div class="obl dimt"><b>Already boxed (${gone.length}):</b> ${gone.map(l => esc(l.name)).join(' &middot; ')}</div>` : ''}
+        <div class="obf"><b>Bag total: ${run} spool${run === 1 ? '' : 's'}</b>${later.length ? ` &middot; <span class="st">${later.length} colourway${later.length === 1 ? '' : 's'} still to come</span>` : ' &middot; nothing else to come'}</div>
+      </div>`;
+    });
+    let area = document.getElementById('printArea');
+    if (!area) { area = document.createElement('div'); area.id = 'printArea'; document.body.appendChild(area); }
+    area.innerHTML = pages.join('');
+    document.body.classList.add('printing-bags');
+    setTimeout(() => { window.print(); document.body.classList.remove('printing-bags'); }, 150);
+  } catch (e) { showToast('Could not print: ' + (e.message || e)); }
 }
 
 /* Three views rather than one long scroll. The worker doing the labelling only
