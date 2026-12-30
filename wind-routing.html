@@ -752,12 +752,16 @@ function suggestDraw(l) {
   const lots = (l.lots || []).filter(lot => ((lot.freshDry || 0) + (lot.stock || 0)) > 0);
   const need = l.outstanding || 0;
   if (need <= 0) return [];
+  /* A hank, once started, is wound to the end — so a hank lot is always taken
+     whole, and what the order doesn't need goes to back stock. Wound spools
+     are taken one by one, only as many as the order needs. */
+  const take = (lot, want) => lotState(lot).hank > 0 ? (lot.freshDry || 0) + (lot.stock || 0) : Math.min(lot.stock || 0, want);
   const one = lots.find(lot => (lot.freshDry || 0) + (lot.stock || 0) >= need);
-  if (one) return [{ lot: one, qty: need }];
+  if (one) return [{ lot: one, qty: take(one, need) }];
   let left = need; const out = [];
   for (const lot of lots) {
     if (left <= 0) break;
-    const q = Math.min((lot.freshDry || 0) + (lot.stock || 0), left);
+    const q = take(lot, left);
     out.push({ lot, qty: q }); left -= q;
   }
   return out;
@@ -2082,7 +2086,9 @@ function toggleLotMenu(lotId, ev) {
 }
 function lotMenuHtml(l, lot) {
   const { hank } = lotState(lot);
-  const others = (l.lots || []).filter(o => o.lotId !== lot.lotId && ((o.freshDry || 0) + (o.stock || 0)) > 0);
+  // Only lots in the same state can be one lot: hank with hank, wound with wound.
+  const isHank = x => lotState(x).hank > 0;
+  const others = (l.lots || []).filter(o => o.lotId !== lot.lotId && ((o.freshDry || 0) + (o.stock || 0)) > 0 && isHank(o) === isHank(lot));
   const windRow = hank > 0 ? `<div class="lm-row"><span>\u{1F9F5} Hank wound into</span>
       <input type="number" min="0" id="lm-wound" value="${hank}" onclick="event.stopPropagation()">
       <span>spools</span><button class="glove" onclick="lotWound(${lot.lotId}, event)">Save</button></div>` : '';
@@ -2189,8 +2195,8 @@ function fillPanel(l) {
         <div class="lot-line-info">
           ${lot.bin ? `<span class="lot-bin">${esc(lot.bin)}</span>` : `<span class="lot-bin lot-bin-none">no bin</span>`}
           <span class="lot-line-no">${esc(lot.lotNumber)}</span>
-          ${hank ? `<span class="st hank" title="Not wound yet — estimated spools">Hank ~${hank}</span>` : ''}
-          ${wound ? `<span class="st wound" title="Wound spools">Wound ${wound}</span>` : ''}
+          ${hank ? `<span class="st hank" title="Not wound yet — estimated spools. Once started it's wound to the end.">Hank ~${hank + wound}</span>`
+                 : `<span class="st wound" title="Wound spools">Wound ${wound}</span>`}
           <button class="lot-more ${S.lotMenu === lot.lotId ? 'on' : ''}" onclick="toggleLotMenu(${lot.lotId}, event)" title="Wound the hank, or combine with another lot">\u22EF</button>
         </div>
         <input type="number" min="0" id="draw-${lot.lotId}" data-cap="${cap}"
