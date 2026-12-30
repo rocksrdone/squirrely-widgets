@@ -200,6 +200,11 @@
   .lot-pick { width:17px; height:17px; accent-color:#3F6B6B; }
   .match-btn { font-size:11px; font-weight:700; letter-spacing:0; text-transform:none; padding:3px 10px; border-radius:6px;
     border:1.5px solid #6A5CA0; color:#4B3F7A; background:#fff; cursor:pointer; }
+  .match-btns { display:inline-flex; gap:6px; }
+  .match-btn.un { border-color:#A0897C; color:#6B5E52; }
+  .st.match.mB { background:#DCEFE9; color:#1F5F52; }
+  .st.match.mC { background:#F6DDE3; color:#7A2E44; }
+  .st.match.mD { background:#E3ECF8; color:#2F4F7A; }
   .match-btn:disabled { border-color:#D9D3CC; color:#B5AA9E; cursor:default; }
   .lot-head { display:flex; justify-content:space-between; align-items:center; font-size:11px; font-weight:700; letter-spacing:.06em;
     text-transform:uppercase; color:#8B7D72; padding:2px 4px 4px; }
@@ -2099,39 +2104,52 @@ function lotState(lot) {
    a Match_Group (nothing else changes), so one order can be filled from them
    together. Untick and press Update dye lots to change or undo it. */
 function lotsOf(lineId) { const l = S.lines.find(x => x.lineId === lineId); return l ? (l.lots || []).filter(lot => ((lot.freshDry || 0) + (lot.stock || 0)) > 0) : []; }
+// Each matched set in a colourway gets a letter (A, B, …) and its own colour.
+function matchLetters(lots) {
+  const ids = [...new Set(lots.map(x => x.match).filter(Boolean))].sort();
+  const m = {}; ids.forEach((g, i) => { m[g] = String.fromCharCode(65 + i); }); return m;
+}
 function pickMatch(lineId, lotId, on) {
-  if (!S.matchPick) S.matchPick = new Set(lotsOf(lineId).filter(x => x.match).map(x => x.lotId));
+  if (!S.matchPick) S.matchPick = new Set();
   on ? S.matchPick.add(lotId) : S.matchPick.delete(lotId);
   render();
 }
 function matchButtonHtml(l) {
   const lots = lotsOf(l.lineId);
   if (lots.length < 2) return '<span></span>';
-  const had = new Set(lots.filter(x => x.match).map(x => x.lotId));
-  const pick = S.matchPick || had;
-  const same = pick.size === had.size && [...pick].every(id => had.has(id));
-  const label = had.size ? 'Update dye lots' : 'Match dye lots';
-  const ok = !same && (pick.size >= 2 || (had.size && pick.size < 2));
-  return `<button class="match-btn" ${ok ? '' : 'disabled'} onclick="saveMatch(${l.lineId}, event)" title="Ticked lots came out the same colour">\u{1F517} ${label}</button>`;
+  const pick = S.matchPick || new Set();
+  const canMatch = pick.size >= 2 && new Set(lots.filter(x => pick.has(x.lotId)).map(x => x.match || ('solo' + x.lotId))).size > 1;
+  const canUn = lots.some(x => pick.has(x.lotId) && x.match);
+  return `<span class="match-btns">
+    <button class="match-btn" ${canMatch ? '' : 'disabled'} onclick="saveMatch(${l.lineId}, 'match', event)" title="The ticked lots came out the same colour">\u{1F517} Match ticked</button>
+    <button class="match-btn un" ${canUn ? '' : 'disabled'} onclick="saveMatch(${l.lineId}, 'unmatch', event)" title="Take the ticked lots out of their match">Unmatch ticked</button></span>`;
 }
-async function saveMatch(lineId, ev) {
+async function saveMatch(lineId, mode, ev) {
   if (ev) ev.stopPropagation();
   if (S.committing) return;
   const lots = lotsOf(lineId);
   const pick = S.matchPick || new Set();
-  // Keep an existing group's name when there is one, so other lots in it stay matched.
-  const existing = (lots.find(x => x.match && pick.has(x.lotId)) || lots.find(x => x.match) || {}).match;
-  const group = pick.size >= 2 ? (existing || ('M' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + '-' + Math.min(...pick))) : '';
+  const next = {};
+  lots.forEach(x => { next[x.lotId] = x.match || ''; });
+  if (mode === 'match') {
+    // Ticked lots join one set; if any already belong to a set, the whole of
+    // those sets comes along (A + B ticked together become one set).
+    const olds = new Set(lots.filter(x => pick.has(x.lotId) && x.match).map(x => x.match));
+    const group = [...olds].sort()[0] || ('M' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + '-' + Math.min(...pick));
+    lots.forEach(x => { if (pick.has(x.lotId) || (x.match && olds.has(x.match))) next[x.lotId] = group; });
+  } else {
+    lots.forEach(x => { if (pick.has(x.lotId)) next[x.lotId] = ''; });
+  }
+  // A set of one isn't a match.
+  const count = {}; Object.values(next).forEach(g => { if (g) count[g] = (count[g] || 0) + 1; });
+  Object.keys(next).forEach(id => { if (next[id] && count[next[id]] < 2) next[id] = ''; });
   const ids = [], vals = [];
-  lots.forEach(x => {
-    const want = pick.has(x.lotId) ? group : (x.match === existing ? '' : x.match);
-    if (want !== (x.match || '')) { ids.push(x.lotId); vals.push(want); }
-  });
-  if (!ids.length) return;
+  lots.forEach(x => { if ((x.match || '') !== next[x.lotId]) { ids.push(x.lotId); vals.push(next[x.lotId]); } });
+  if (!ids.length) { S.matchPick = null; render(); return; }
   S.committing = true;
   try {
     await grist.docApi.applyUserActions([['BulkUpdateRecord', 'Production_Lots', ids, { Match_Group: vals }]]);
-    showToast(group ? `${pick.size} dye lots matched` : 'Dye lots unmatched');
+    showToast(mode === 'match' ? 'Dye lots matched' : 'Dye lots unmatched');
     S.matchPick = null;
     await loadEverything();
     refillDraw();
@@ -2218,14 +2236,15 @@ function fillPanel(l) {
     const cap = lot.freshDry + lot.stock;
     const { hank, wound } = lotState(lot);
     const isHank = hank > 0;
-    const checked = S.matchPick ? S.matchPick.has(lot.lotId) : !!lot.match;
+    const checked = !!(S.matchPick && S.matchPick.has(lot.lotId));
+    const letter = lot.match ? (matchLetters(lotsOf(l.lineId))[lot.match] || '') : '';
     return `
       <div class="lot-line">
         <div class="lot-line-info">
           <input type="checkbox" class="lot-pick" ${checked ? 'checked' : ''} onclick="event.stopPropagation()" onchange="pickMatch(${l.lineId}, ${lot.lotId}, this.checked)" title="Tick lots that came out the same colour">
           ${lot.bin ? `<span class="lot-bin">${esc(lot.bin)}</span>` : `<span class="lot-bin lot-bin-none">no bin</span>`}
           <span class="lot-line-no">${esc(lot.lotNumber)}</span>
-          ${lot.match ? `<span class="st match" title="Matched dye lots (${esc(lot.match)}): same colour, can fill one order together">\u{1F517} matched</span>` : ''}
+          ${lot.match ? `<span class="st match m${letter}" title="Matched set ${letter}: these lots came out the same colour and can fill one order together">\u{1F517} ${letter}</span>` : ''}
           <span class="st-pair" onclick="event.stopPropagation()">
             <button class="st hank ${isHank ? 'on' : 'off'}" onclick="setLotState(${lot.lotId}, 'hank', event)" title="Not wound yet">Hank${isHank ? ' ~' + (hank + wound) : ''}</button>
             <button class="st wound ${isHank ? 'off' : 'on'}" onclick="setLotState(${lot.lotId}, 'wound', event)" title="Wound into spools">Wound${isHank ? '' : ' ' + wound}</button>
