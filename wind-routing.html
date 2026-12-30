@@ -164,6 +164,10 @@
   .line-card.active { border-color:var(--teal); background:var(--teal-light); }
   .line-card.not-ready { opacity:.7; cursor:default; background:#FBF9F5; }
   /* Where to go, readable from across the room without opening the card. */
+  .pb-tabs { display:flex; gap:8px; margin:8px 0; }
+  .pb-tab { flex:1; padding:12px 10px; border-radius:8px; border:1.5px solid #CFC5BA; background:#fff; color:#6B5E52; font-weight:700; font-size:15px; cursor:pointer; }
+  .pb-tab span { display:block; font-size:11px; font-weight:500; opacity:.8; }
+  .pb-tab.on { background:#3F6B6B; border-color:#3F6B6B; color:#fff; }
   .lb-chips { display:inline-flex; gap:4px; }
   .lb-chip { border:1px solid #CFC5BA; background:#fff; color:#6B5E52; border-radius:14px; padding:3px 11px; font-size:12px; font-weight:600; cursor:pointer; }
   .lb-chip.on { background:#3F6B6B; border-color:#3F6B6B; color:#fff; }
@@ -442,7 +446,7 @@ async function loadEverything() {
       broken: opt(['Broken_Spools', 'Broken_Spool_Count']),
       date: opt(['Date_Dyed']),
       bin: opt(['Storage_Bin']),
-      match: opt(['Match_Group']),
+      match: opt(['Match_Group']), lastWound: opt(['Last_Wound_At']),
     }, missing);
     const REC = resolveCols(recipesT, 'Recipes', {
       name: ['Recipe_Name'], fiber: opt(['Fiber_Type']), sku: opt(['SKU_Base']),
@@ -1673,7 +1677,7 @@ function printLotSheets(lineId, ev) {
    ever wants the middle one, and reaching it should not mean scrolling past
    every windable line. The numbers say these are stages of one job, not three
    unrelated screens. */
-function setView(v) { S.view = v; S.pbFocus = false; render(); if (v === 'putback') { loadPutBack().then(render); } }
+function setView(v) { S.view = v; S.pbFocus = false; render(); if (v === 'putback') { loadPutBack(true).then(render); } }
 
 const VIEW_HINT = {
   wind: 'Pick a line, choose which lots to draw from, then wind and bag it with its slip. Bags can all go in one box for the label table.',
@@ -2043,7 +2047,14 @@ let PB = { model: null, open: null, busy: false, log: [], error: '' };
 
 async function loadPutBack(force) {
   if (PB.model && !force) return;
-  try { PB.model = await StockOps.load(grist.docApi); PB.error = ''; }
+  try {
+    PB.model = await StockOps.load(grist.docApi); PB.error = '';
+    PB.wound = {};
+    try {
+      const lt = await grist.docApi.fetchTable('Production_Lots');
+      (lt.id || []).forEach((id, i) => { const v = (lt.Last_Wound_At || [])[i]; if (v) PB.wound[id] = Number(v); });
+    } catch (e) { /* no timestamps: Recent shows nothing */ }
+  }
   catch (e) { console.error('Put back: load failed', e); PB.model = null; PB.error = e.message || String(e); }
 }
 
@@ -2086,7 +2097,13 @@ function putBackHtml() {
   const q = pbFold(S.pbSearch || '');
   const all = pbGroups();
   PB.groups = all;
-  const list = q ? all.filter(g => g.key.includes(q)) : all;
+  /* Recent: colourways with a lot at the winder today or yesterday that still
+     has thread to go back on the shelf. The daily put-back box, alphabetical. */
+  const recent = (PB.show || 'recent') === 'recent';
+  const since = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 1); return d.getTime() / 1000; })();
+  const isRecent = g => g.lots.some(l => (PB.wound || {})[l.id] >= since && (l.onHand + l.hank) > 0);
+  const pool = recent ? all.filter(isRecent) : all;
+  const list = q ? pool.filter(g => g.key.includes(q)) : pool;
   let letter = '';
   const rows = list.map(g => {
     const first = (g.key[0] || '#').toUpperCase();
@@ -2122,9 +2139,13 @@ function putBackHtml() {
     <span class="undo-link" onclick="pbUndo(${i})">↺ undo</span></div>`).join('');
   return `<input class="search-input" id="pbSearch" placeholder="Type a colourway…" value="${esc(S.pbSearch || '')}"
       oninput="S.pbSearch=this.value; S.pbFocus=true; render()" autocomplete="off">
+    <div class="pb-tabs">
+      <button class="pb-tab ${recent ? 'on' : ''}" onclick="PB.show='recent'; render()">Recent back stock <span>wound today or yesterday</span></button>
+      <button class="pb-tab ${recent ? '' : 'on'}" onclick="PB.show='all'; render()">All back stock</button>
+    </div>
     ${log}
     <div class="pb-count">${list.length} colourway${list.length === 1 ? '' : 's'}${q ? '' : ', A–Z'}</div>
-    ${rows || '<div class="empty-state">No colourway matches.</div>'}`;
+    ${rows || `<div class="empty-state">${recent && !q ? 'Nothing wound today or yesterday is waiting to go back.' : 'No colourway matches.'}</div>`}`;
 }
 
 /* One "vendor store" button per SKU in the group (FF, E, a customer's own
@@ -2753,6 +2774,12 @@ async function confirmWind() {
     // one colourway, not a per-lot fact.
     if (p.stock > 0 && S.stockBinPick && S.cols.LOT.bin && anchor) {
       fieldsFor(anchor.lotId)[S.cols.LOT.bin] = S.stockBinPick.id;
+    }
+    // When each lot was last at the winder: Put back's "Recent" list is the
+    // lots touched today or yesterday that still have thread to go back.
+    if (S.cols.LOT.lastWound) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      p.draws.forEach(d => { fieldsFor(d.lot.lotId)[S.cols.LOT.lastWound] = nowSec; });
     }
     const lotActions = Object.entries(perLot)
       .filter(([, f]) => Object.keys(f).length)
