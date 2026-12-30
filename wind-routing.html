@@ -154,6 +154,7 @@
   .glove.sort { background:var(--warn-bg); border-color:var(--warn-text); color:var(--warn-text); }
   .glove.pack { background:var(--done-bg); border-color:var(--done-text); color:var(--done-text); }
   .glove.ghost { background:white; color:#6B5E52; }
+  .glove.danger { background:#8B3A2A; color:#fff; border-color:#8B3A2A; }
   button.mini { background:var(--teal); color:white; border:0; border-radius:5px; padding:7px 11px;
                 font-size:11px; font-weight:700; cursor:pointer; white-space:nowrap; }
   button.mini.ghost { background:white; color:var(--teal); border:1px solid var(--teal); padding:5px 9px; }
@@ -185,6 +186,15 @@
   .tag.past { background:#F5D8DC; color:#A01830; }
   .tag.bump { background:#FBECC9; color:#8B6A00; }
   .fill-panel { background:var(--teal-light); border:1px solid var(--teal); border-radius:6px; padding:9px; margin:-2px 0 6px; }
+  .st { font-size:12px; font-weight:700; padding:1px 7px; border-radius:10px; }
+  .st.hank { background:#F6E7C8; color:#7A5A12; }
+  .st.wound { background:#DDEBE3; color:#2D5A3D; }
+  .lot-more { border:1px solid #B9CFCD; background:#fff; border-radius:6px; padding:0 8px; font-size:15px; line-height:20px; cursor:pointer; color:#3F6B6B; }
+  .lot-more.on { background:#3F6B6B; color:#fff; }
+  .lot-menu { margin:0 0 6px; padding:8px 10px; background:#fff; border:1px solid #CFE0DE; border-radius:8px; }
+  .lm-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:3px 0; font-size:13px; }
+  .lm-row input { width:64px; }
+  .lm-hint { font-size:11px; color:#8B7D72; margin-top:2px; }
   .lot-head { display:flex; justify-content:space-between; font-size:11px; font-weight:700; letter-spacing:.06em;
     text-transform:uppercase; color:#8B7D72; padding:2px 4px 4px; }
   .lot-line { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 0; border-bottom:1px solid #D6E5E4; }
@@ -550,6 +560,7 @@ async function loadEverything() {
         freshWet: (unwound > 0 && !isDry) ? unwound : 0,
         stock,
         bin: LOT.bin ? (binById[getRefId(columnAsArray(lotsT, LOT.bin)[i])] || '') : '',
+        hankEst: row.hank, onHand: row.onHand,
         fiberName: LOT.fiber ? (columnAsArray(lotsT, LOT.fiber)[i] || recipe.fiber || '') : (recipe.fiber || ''),
         row,
       });
@@ -2056,6 +2067,113 @@ async function sendFlag(lineId) {
   }
 }
 
+
+/* ── Lot state and the two lot tools (⋯ on each lot row) ────────────────────
+   Hank = dyed, not wound yet (the fresh spools a pot is expected to make, plus
+   any Hank_Est). Wound = spools on the shelf. */
+function lotState(lot) {
+  const hankInStock = Math.min(lot.hankEst || 0, lot.stock || 0);
+  return { hank: (lot.freshDry || 0) + (lot.freshWet || 0) + hankInStock, wound: Math.max(0, (lot.stock || 0) - hankInStock) };
+}
+function toggleLotMenu(lotId, ev) {
+  if (ev) ev.stopPropagation();
+  S.lotMenu = S.lotMenu === lotId ? null : lotId; S.lotArm = null;
+  render();
+}
+function lotMenuHtml(l, lot) {
+  const { hank } = lotState(lot);
+  const others = (l.lots || []).filter(o => o.lotId !== lot.lotId && ((o.freshDry || 0) + (o.stock || 0)) > 0);
+  const windRow = hank > 0 ? `<div class="lm-row"><span>\u{1F9F5} Hank wound into</span>
+      <input type="number" min="0" id="lm-wound" value="${hank}" onclick="event.stopPropagation()">
+      <span>spools</span><button class="glove" onclick="lotWound(${lot.lotId}, event)">Save</button></div>` : '';
+  const sameRow = others.length ? `<div class="lm-row"><span>\u{1F517} Same colour as</span>${others.map(o => {
+      const key = lot.lotId + '>' + o.lotId;
+      return `<button class="glove ${S.lotArm === key ? 'danger' : 'ghost'}" onclick="lotCombine(${lot.lotId}, ${o.lotId}, event)">${
+        S.lotArm === key ? 'Tap again to combine' : esc(o.lotNumber)}</button>`; }).join('')}</div>
+      <div class="lm-hint">Combining makes them one lot (the older number), so orders can be filled from it as one.</div>` : '';
+  return `<div class="lot-menu" onclick="event.stopPropagation()">${windRow}${sameRow || ''}${!windRow && !sameRow ? '<div class="lm-hint">Nothing to change on this lot.</div>' : ''}</div>`;
+}
+
+// After a lot changes, suggest the draw again for the open line.
+function refillDraw() {
+  const line = S.lines.find(l => l.lineId === S.selected);
+  if (!line) return;
+  S.draw = {};
+  suggestDraw(line).forEach(d => { S.draw[d.lot.lotId] = d.qty; });
+  render();
+}
+const dayTag = () => new Date().toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' });
+async function freshLot(lotId) {
+  const [lotsT, aT] = await Promise.all([grist.docApi.fetchTable('Production_Lots'), grist.docApi.fetchTable('Lot_Allocations')]);
+  const i = (lotsT.id || []).indexOf(lotId);
+  if (i < 0) throw new Error('That lot is gone — reload');
+  const g = c => (lotsT[c] ? Number(lotsT[c][i]) || 0 : 0);
+  let alloc = 0;
+  (aT.id || []).forEach((id, j) => { if (getRefId(aT.Lot[j]) === lotId) alloc += Number(aT.Qty_Spools[j]) || 0; });
+  return { lotsT, aT, i, alloc, g, notes: lotsT.Notes ? String(lotsT.Notes[i] || '') : '', num: lotsT.Lot_Number[i] };
+}
+
+/* The hank got wound: all of it is now spools on hand. Spools_Made becomes
+   what the lot really produced (already sent out + on hand + broken), so the
+   estimate stops counting as thread still to wind. */
+async function lotWound(lotId, ev) {
+  if (ev) ev.stopPropagation();
+  if (S.committing) return;
+  const got = Math.max(0, Number((document.getElementById('lm-wound') || {}).value) || 0);
+  S.committing = true;
+  try {
+    const L = await freshLot(lotId);
+    const onHand = L.g('On_Hand_Spools') + got;
+    const f = { On_Hand_Spools: onHand, Hank_Est_Spools: 0,
+      Spools_Made: L.alloc + onHand + L.g('Broken_Spools'),
+      Notes: (L.notes ? L.notes + '\n' : '') + `${dayTag()} hank wound: ${got} spools` };
+    await grist.docApi.applyUserActions([['UpdateRecord', 'Production_Lots', lotId, f]]);
+    showToast(`${L.num}: ${got} wound`);
+    S.lotMenu = null;
+    await loadEverything();
+    refillDraw();
+  } catch (e) { showToast('Not saved: ' + (e.message || e)); }
+  finally { S.committing = false; }
+}
+
+/* Two pots came out the same: fold one into the other. The older lot keeps its
+   number and bin; the counts, allocations and open tasks of the newer one move
+   onto it, and the newer one is left empty with a note saying where it went. */
+async function lotCombine(aId, bId, ev) {
+  if (ev) ev.stopPropagation();
+  const key = aId + '>' + bId;
+  if (S.lotArm !== key) { S.lotArm = key; render(); setTimeout(() => { if (S.lotArm === key) { S.lotArm = null; render(); } }, 4000); return; }
+  if (S.committing) return;
+  S.committing = true; S.lotArm = null;
+  try {
+    const A = await freshLot(aId), B = await freshLot(bId);
+    const T = A.lotsT;
+    const da = Number((T.Date_Dyed || [])[A.i]) || 0, db = Number((T.Date_Dyed || [])[B.i]) || 0;
+    const [keep, gone] = (db && da && db < da) || (da === db && bId < aId) ? [B, A] : [A, B];
+    const keepId = T.id[keep.i], goneId = T.id[gone.i];
+    const SUM = ['Spools_Made', 'On_Hand_Spools', 'Hank_Est_Spools', 'Vendor_Stock_Spools', 'Store_Stock_Spools', 'Broken_Spools', 'Total_Yards_Made'];
+    const kf = {}, gf = {};
+    SUM.forEach(c => { if (T[c]) { kf[c] = keep.g(c) + gone.g(c); gf[c] = 0; } });
+    kf.Notes = (keep.notes ? keep.notes + '\n' : '') + `${dayTag()} combined with ${gone.num} (same colour)`;
+    gf.Notes = (gone.notes ? gone.notes + '\n' : '') + `${dayTag()} combined into ${keep.num} — counts moved there`;
+    const acts = [['UpdateRecord', 'Production_Lots', keepId, kf], ['UpdateRecord', 'Production_Lots', goneId, gf]];
+    const aT = A.aT;
+    const moveA = (aT.id || []).filter((id, j) => getRefId(aT.Lot[j]) === goneId);
+    if (moveA.length) acts.push(['BulkUpdateRecord', 'Lot_Allocations', moveA, { Lot: moveA.map(() => keepId) }]);
+    try {
+      const wt = await grist.docApi.fetchTable('Worker_Tasks');
+      const moveT = (wt.id || []).filter((id, j) => getRefId((wt.Lot || [])[j]) === goneId);
+      if (moveT.length) acts.push(['BulkUpdateRecord', 'Worker_Tasks', moveT, { Lot: moveT.map(() => keepId) }]);
+    } catch (e) { /* no Worker_Tasks table: nothing to move */ }
+    await grist.docApi.applyUserActions(acts);
+    showToast(`${gone.num} combined into ${keep.num}`);
+    S.lotMenu = null;
+    await loadEverything();
+    refillDraw();
+  } catch (e) { showToast('Not combined: ' + (e.message || e)); }
+  finally { S.committing = false; }
+}
+
 function fillPanel(l) {
   const isHand = /hand/i.test(l.method);
   const lotsWithSpools = l.lots.filter(lot => (lot.freshDry + lot.stock) > 0);
@@ -2065,18 +2183,20 @@ function fillPanel(l) {
      place and was wrong for thread already put away in a bin. */
   const lotRows = lotsWithSpools.map(lot => {
     const cap = lot.freshDry + lot.stock;
-    const what = lot.stock > 0 && lot.freshDry === 0 ? `${lot.stock} wound`
-      : (lot.stock > 0 ? `${lot.freshDry} to wind + ${lot.stock} wound` : `${lot.freshDry} to wind`);
+    const { hank, wound } = lotState(lot);
     return `
       <div class="lot-line">
         <div class="lot-line-info">
           ${lot.bin ? `<span class="lot-bin">${esc(lot.bin)}</span>` : `<span class="lot-bin lot-bin-none">no bin</span>`}
           <span class="lot-line-no">${esc(lot.lotNumber)}</span>
-          <span class="lot-line-src">has ${what}</span>
+          ${hank ? `<span class="st hank" title="Not wound yet — estimated spools">Hank ~${hank}</span>` : ''}
+          ${wound ? `<span class="st wound" title="Wound spools">Wound ${wound}</span>` : ''}
+          <button class="lot-more ${S.lotMenu === lot.lotId ? 'on' : ''}" onclick="toggleLotMenu(${lot.lotId}, event)" title="Wound the hank, or combine with another lot">\u22EF</button>
         </div>
         <input type="number" min="0" id="draw-${lot.lotId}" data-cap="${cap}"
                value="${S.draw[lot.lotId] || 0}" oninput="onDraw(${lot.lotId}, ${cap})">
-      </div>`;
+      </div>
+      ${S.lotMenu === lot.lotId ? lotMenuHtml(l, lot) : ''}`;
   }).join('');
 
 
