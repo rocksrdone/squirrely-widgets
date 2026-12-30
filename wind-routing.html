@@ -766,15 +766,20 @@ function lineBinsHtml(l) {
 
 function rowHtml(l) {
   const open = S.selected === l.lineId;
-  const tag = l.pastDue ? `<span class="tag past">past due</span>`
+  /* Due dates and past-due/bumped tags are for planning, not winding: the list
+     is already sorted by them. The winder's tab leaves them off; Both keeps
+     them for the overview. */
+  const showDue = S.view !== 'wind';
+  const tag = !showDue ? '' : l.pastDue ? `<span class="tag past">past due</span>`
     : (l.bump ? `<span class="tag bump">bumped</span>` : '');
-  const due = l.dueDate ? `due ${fmtDate(l.dueDate)}` : 'no due date';
+  const due = !showDue ? '' : (l.dueDate ? `due ${fmtDate(l.dueDate)}` : 'no due date');
+  const join = (a, b) => [a, b].filter(Boolean).join(' · ');
   const sub = l.ready
-    ? `${due}${l.drying ? ` · ${l.drying} more drying` : ''}`
+    ? join(due, l.drying ? `${l.drying} more drying` : '')
     : (l.shortByDrying
-        ? `${due} · <span class="drying-note">${l.availNow} ready, ${l.outstanding - l.availNow} still on wet rack</span>
+        ? `${due ? due + ' · ' : ''}<span class="drying-note">${l.availNow} ready, ${l.outstanding - l.availNow} still on wet rack</span>
            <button class="glove ghost" style="padding:3px 9px;font-size:11px;margin-left:6px" onclick="markDry(${l.lineId}, event)" title="It's dry — let it be wound">Mark dry</button>`
-        : `${due} · only ${l.availNow} of ${l.outstanding} made`);
+        : join(due, `only ${l.availNow} of ${l.outstanding} made`));
   return `
     <div class="line-card ${open ? 'active' : ''} ${l.ready ? '' : 'not-ready'}" onclick="selectLine(${l.lineId})">
       <div class="line-top">
