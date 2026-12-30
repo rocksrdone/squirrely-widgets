@@ -228,6 +228,7 @@
   .match-btn { font-size:11px; font-weight:700; letter-spacing:0; text-transform:none; padding:3px 10px; border-radius:6px;
     border:1.5px solid #6A5CA0; color:#4B3F7A; background:#fff; cursor:pointer; }
   .match-btns { display:inline-flex; gap:6px; }
+  .lh-right { display:inline-flex; gap:12px; align-items:center; }
   .match-btn.un { border-color:#A0897C; color:#6B5E52; }
   .st.match.mB { background:#DCEFE9; color:#1F5F52; }
   .st.match.mC { background:#F6DDE3; color:#7A2E44; }
@@ -1496,6 +1497,29 @@ async function printBagSheets(woIds, ev) {
   } catch (e) { showToast('Could not print: ' + (e.message || e)); }
 }
 
+
+/* Reprint the after-dyeing bag sheets (the ones printed each morning from
+   Print Day) for one colourway's lots, without leaving this page: Print Day is
+   loaded hidden with ?embed=1&lots=…, borrows this page's Grist connection,
+   builds the same sheets and prints them. */
+function printLotSheets(lineId, ev) {
+  if (ev) ev.stopPropagation();
+  const l = S.lines.find(x => x.lineId === lineId);
+  const ids = l ? (l.lots || []).map(x => x.lotId) : [];
+  if (!ids.length) { showToast('No lots to print for this colourway'); return; }
+  const old = document.getElementById('printFrame'); if (old) old.remove();
+  const f = document.createElement('iframe');
+  f.id = 'printFrame';
+  f.style.cssText = 'position:fixed;left:-10000px;top:0;width:900px;height:1200px;border:0';
+  window.__ssPrintDone = (n, err) => {
+    if (err) showToast('Could not print: ' + err);
+    setTimeout(() => { const x = document.getElementById('printFrame'); if (x) x.remove(); }, 60000);
+  };
+  f.src = 'print-day.html?embed=1&lots=' + ids.join(',');
+  document.body.appendChild(f);
+  showToast(`Preparing sheets for ${ids.length} lot${ids.length === 1 ? '' : 's'}…`);
+}
+
 /* Three views rather than one long scroll. The worker doing the labelling only
    ever wants the middle one, and reaching it should not mean scrolling past
    every windable line. The numbers say these are stages of one job, not three
@@ -2362,7 +2386,7 @@ function fillPanel(l) {
 
   return `
     <div class="fill-panel">
-      <div class="lot-head"><span>Take from</span>${matchButtonHtml(l)}<span>how many</span></div>
+      <div class="lot-head"><span>Take from</span>${matchButtonHtml(l)}<span class="lh-right"><button class="match-btn" onclick="printLotSheets(${l.lineId}, event)" title="Reprint this colourway's bag sheets (same as the morning Print Day sheets)">\u{1F5A8} Reprint sheets</button><span>how many</span></span></div>
       ${lotRows}
       ${brokenHtml}
       ${stockHtml}

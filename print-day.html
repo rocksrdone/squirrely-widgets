@@ -2130,6 +2130,25 @@ function render() {
 ['start', 'blanks', 'outer', 'wTags', 'wSheets', 'wSkip', 'wPull'].forEach(id =>
   document.getElementById(id).addEventListener('input', render));
 
+/* Embedded reprint: the Winding Dashboard opens this page hidden, as
+   print-day.html?embed=1&lots=12,34, to reprint the after-dyeing sheets for
+   one colourway without leaving the winding station. It borrows the parent
+   page's Grist connection, builds the "Lots I pick" sheets for those lots,
+   prints and tells the parent it's done. */
+const EMBED = (() => { try { const q = new URLSearchParams(location.search);
+  return q.get('embed') && window.parent !== window && window.parent.grist ? q : null; } catch (e) { return null; } })();
+if (EMBED) {
+  window.grist = window.parent.grist;
+  load().then(() => {
+    const ids = (EMBED.get('lots') || '').split(',').map(Number).filter(Boolean);
+    setMode('after');
+    document.getElementById('aWhich').value = 'pick';
+    AFTER_PICK = new Set(ids);
+    buildAfter(); render();
+    setTimeout(() => { try { window.focus(); window.print(); } finally {
+      if (window.parent.__ssPrintDone) window.parent.__ssPrintDone(ids.length); } }, 400);
+  }).catch(e => { if (window.parent.__ssPrintDone) window.parent.__ssPrintDone(0, String(e && e.message || e)); });
+} else
 /* Static shell is already rendered above. Only now talk to Grist. */
 try {
   grist.ready({ requiredAccess: 'full' });
