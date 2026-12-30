@@ -482,6 +482,7 @@ function impose(total, perPage) {
    real lot number, order bin, label instructions) and one back stock sheet for
    whatever is left — that bag goes into the back stock bin printed on it. The
    winder bags straight onto these, so labelling and boxing just follow paper. */
+let EMBED_RIDS = null;   // set only by the Wind & bag reprint
 let MODE = 'before', AFTER_SRC = null, AFTER = [], AFTER_OFF = new Set();
 function setMode(m) {
   MODE = m;
@@ -2072,7 +2073,7 @@ function render() {
         : (tagList[i].blank ? tag('blank', tagList[i].code) : tag(tagList[i], tagList[i].code))).join('') + '</div>';
     });
   const nSpareSheets = Math.max(0, Number((document.getElementById('spareSheets') || {}).value) || 0);
-  const SHEETS = sheetList(printable, nSpareSheets);
+  const SHEETS = sheetList(EMBED_RIDS ? printable.filter(b => EMBED_RIDS.has(b.rid)) : printable, nSpareSheets);
   if (SHEETS.length && document.getElementById('wSheets').checked)
     impose(SHEETS.length, SHEETS_PER_PAGE).forEach(p => {
       html += '<div class="page">' + p.map(i => sheetFor(i === null ? null : SHEETS[i])).join('') + '</div>';
@@ -2141,6 +2142,25 @@ if (EMBED) {
   window.grist = window.parent.grist;
   load().then(() => {
     const ids = (EMBED.get('lots') || '').split(',').map(Number).filter(Boolean);
+    const rids = (EMBED.get('rids') || '').split(',').map(Number).filter(Boolean);
+    /* First choice: the morning bag sheets for this colourway, from today's
+       plan, with the same SS- bag codes the morning print gave it (codes are
+       numbered over the whole day, then only this colourway is printed). */
+    const skipping = document.getElementById('wSkip').checked;
+    if (rids.length && BATCHES.some(b => rids.includes(b.rid) && (b.spools > 0 || !skipping))) {
+      EMBED_RIDS = new Set(rids);
+      setMode('before');
+      ['wTags', 'wPull'].forEach(id => { document.getElementById(id).checked = false; });
+      document.getElementById('wSheets').checked = true;
+      ['blanks', 'outer', 'spareSheets'].forEach(id => { const el = document.getElementById(id); if (el) el.value = '0'; });
+      render();
+      setTimeout(() => { try { window.focus(); window.print(); } finally {
+        if (window.parent.__ssPrintDone) window.parent.__ssPrintDone(rids.length); } }, 400);
+      return;
+    }
+    /* Not in today's printable plan (another day's pot, or it no longer needs
+       dyeing so the morning print would skip it): the same sheet, built from
+       its lots instead, with the lot number filled in. */
     setMode('after');
     document.getElementById('aWhich').value = 'pick';
     AFTER_PICK = new Set(ids);
