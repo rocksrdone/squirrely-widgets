@@ -978,7 +978,7 @@ function hankWindHtml() {
         <span style="font-size:12px;color:#6B5E52"> ${esc(b.customerName)} ${esc(b.orderNumber)}${bin ? ' &middot; in ' + esc(bin) : ''}</span>
         ${photoBadge(lineIdOfKey(it.key), true)}</span>
       <span class="bin-btns"><button class="glove" onclick="markWound(${b.woId}, '${it.key}')"
-        title="Tap once these ${it.hankQty} are wound — they then move on to Label &amp; box">Wound &#10003;</button></span>
+        title="Tap once these ${it.hankQty} are wound — they then move on to Label &amp; box">Wound ${it.hankQty} &#10003;</button></span>
     </div>`);
   }));
   return rows.length ? `<div class="section-title">In hank in the order bin &mdash; wind these, then tap Wound</div>
@@ -1478,7 +1478,7 @@ function binsHtml(withTitle) {
       // happen together here. Labelled -> box also records the order bin.
       const sortBtn = '';
       const labelBtn = `<button class="glove pack" onclick="markPacked(${b.woId}, '${it.key}')"
-             title="Labels are on these ${it.qty} spool${it.qty === 1 ? '' : 's'} and they're in ${esc(bin || 'the order')}'s box">Labelled &rarr; box</button>`;
+             title="Labels are on these ${it.qty} spool${it.qty === 1 ? '' : 's'} and they're in ${esc(bin || 'the order')}'s box">Labelled ${it.qty} &rarr; box</button>`;
       return hankRow + `<div class="bin-item">
            <span class="bin-item-name">${esc(it.name)} <span class="bin-item-qty">&times;${it.qty}</span> <span class="pill wound" title="Wound — ready to label">wound</span> ${photoBadge(lineIdOfKey(it.key), true)}</span>
            <span class="bin-btns">${sortBtn}${labelBtn}</span>
@@ -2829,7 +2829,11 @@ function updateTally() {
     + (p.stock ? ` &middot; <strong>${p.stock} &rarr; vendor back stock</strong>` : '')
     + (p.broken ? ` &middot; ${p.broken} broken` : '')
     + (foundExtra(p) ? ` &middot; <strong>${foundExtra(p)} more than the lot recorded</strong>` : '');
-  if (btn) btn.disabled = p.good === 0;
+  if (btn) {
+    btn.disabled = p.good === 0;
+    // The count on the button is what gets recorded, so it can be checked at a glance.
+    btn.textContent = `\u2713 Wind & bag ${p.toOrder} for ${p.line.customerName || 'order'}` + (p.stock ? ` + ${p.stock} back stock` : '');
+  }
   const sa = document.getElementById('stock-auto');
   if (sa) sa.textContent = p.stock || '0';
   const slot = document.getElementById('bin-choice-slot');
@@ -3079,7 +3083,7 @@ async function confirmWind() {
   } finally {
     S.committing = false;
     const b = document.getElementById('confirmBtn');
-    if (b) { b.disabled = false; b.textContent = '✓ Wind & bag'; }
+    if (b) { b.disabled = false; updateTally(); }
   }
 }
 
