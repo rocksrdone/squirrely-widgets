@@ -217,7 +217,28 @@
   .lab-req { margin: 2px 12px 8px; padding: 6px 10px; border-radius: 6px; background: #F3EFE9; color: #5C4F45; font-size: 13px; }
   .lab-req.special { background: #FFF4D6; border: 1px solid #E2C46A; color: #3D3229; }
   .lab-req .hl b { background: #3D3229; color: #fff; padding: 0 5px; border-radius: 3px; }
-  .lab-req .lab-notes { margin-top: 3px; font-weight: 600; }
+  .lab-req .lab-notes { margin-top: 3px; font-weight: 600; flex-basis:100%; }
+  .rk-bar { display:flex; gap:6px; align-items:center; margin:8px 0; }
+  .rk-search { flex:1; padding:8px 10px; border:1px solid var(--rule); border-radius:6px; font-size:14px; }
+  .rk-row { display:flex; gap:10px; align-items:center; background:#fff; border:1px solid var(--rule); border-radius:8px; padding:9px 10px; margin-bottom:5px; }
+  .rk-row.on { border-color:var(--teal); background:var(--teal-light); }
+  .rk-tick input { width:20px; height:20px; }
+  .rk-main { flex:1; min-width:0; }
+  .rk-name { font-weight:700; font-size:16px; }
+  .fiber-tag { font-size:11px; font-weight:700; background:#EDE7E0; color:#6B5E52; border-radius:4px; padding:1px 6px; vertical-align:2px; }
+  .rk-n { font-size:12px; font-weight:600; color:#6B5E52; margin-left:4px; }
+  .rk-lots { display:flex; flex-wrap:wrap; gap:4px 10px; font-size:12px; color:#5B7B7B; margin-top:2px; }
+  .rk-lots i { color:#8B3A2A; font-style:normal; font-weight:700; }
+  .rk-who { font-size:12px; color:#8B7D72; margin-top:2px; }
+  .rk-go { flex:none; padding:10px 12px; border:0; border-radius:8px; background:#8A5A2B; color:#fff; font-weight:700; font-size:14px; cursor:pointer; }
+  .rk-count { font-weight:600; opacity:.7; }
+  .rk-done { background:#EAF3EA; border-radius:6px; padding:6px 10px; margin-bottom:5px; font-size:13px; display:flex; justify-content:space-between; align-items:center; }
+  .lab-req.lab-line { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
+  .lab-k { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; color:#8B7D72; margin-left:4px; }
+  .lab-k:first-child { margin-left:0; }
+  .lab-btn { border:1.5px solid #3F6B6B; background:#fff; color:#2F5D62; border-radius:6px; padding:4px 10px; font-size:13px; font-weight:700; cursor:pointer; }
+  .lab-btn:hover { background:#E6F0EF; }
+  .lab-btn.hl { background:#3D3229; border-color:#3D3229; color:#fff; }
   .line-bins { display:flex; gap:4px; flex:none; align-items:center; margin-left:auto; margin-right:12px; }
   .line-bin { font-family:'DM Mono', ui-monospace, monospace; font-size:22px; font-weight:700; line-height:1.1;
     padding:3px 10px; border-radius:6px; background:#2F5D62; color:#fff; letter-spacing:.02em; }
@@ -272,6 +293,8 @@
     background:#2F5D62; color:#fff; letter-spacing:.03em;
   }
   .lot-bin-none { background:#EDE7E0; color:#A89A8C; font-weight:600; }
+  .lot-bin-dry { background:#8A5A2B; }
+  .line-bin.drybin { font-size:15px; padding:5px 9px; background:#8A5A2B; }
   .lot-line input { width:56px; padding:4px 6px; border:1px solid var(--rule); border-radius:4px; font-size:13px; text-align:center; }
   .mix-warn { background:#FBECC9; color:#8B5A2A; font-size:10px; border-radius:4px; padding:5px 7px; margin-top:6px; }
   .extra-row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:7px; padding:5px 7px; background:var(--broken-bg); border-radius:5px; font-size:11px; color:var(--broken-text); }
@@ -416,6 +439,7 @@ function pickPackedStatus(existingValues) {
   return 'Packed';
 }
 
+const DRY_BIN = 'Dry Thread Bin', DRY_BIN_RE = /dry thread/i;
 let S = { view: 'wind', lines: [], bins: [], selected: null, draw: {}, woundStatus: '', packedStatus: '', brokenCol: null, hasLineLink: true, done: [], boxed: [], cols: null };
 
 async function loadEverything() {
@@ -597,7 +621,7 @@ async function loadEverything() {
 
     // Per-lot free spools, split by rack. Only DRY-rack (or stock) spools are
     // windable; wet-rack spools are shown as "drying", never assignable.
-    const DRY = /dry rack|wood rack|overnight|ready to assign/i;
+    const DRY = /dry rack|dry thread|wood rack|overnight|ready to assign/i;
     const WET = /wet rack|metal rack|day rack/i;
     const lotsByRecipe = {};
     S.stock2 = stock2Cols(lotsT);
@@ -627,7 +651,7 @@ async function loadEverything() {
         lotNumber: columnAsArray(lotsT, LOT.lotNumber)[i] || `Lot #${id}`,
         fiber: fiberCode(columnAsArray(lotsT, LOT.fiber)[i] || recipe.fiber),
         method: recipe.method,
-        rawStatus, isDry,
+        rawStatus, isDry, inDryBin: DRY_BIN_RE.test(rawStatus),
         date: LOT.date ? columnAsArray(lotsT, LOT.date)[i] : 0,
         // "available to wind now" = dry fresh spools + already-made stock (stock is
         // ready regardless of rack, since it was set aside deliberately)
@@ -667,6 +691,7 @@ async function loadEverything() {
     }
 
     Object.values(lotsByRecipe).forEach(arr => arr.sort((a, b) => (a.date || 0) - (b.date || 0))); // oldest first
+    S.lotsByRecipe = lotsByRecipe; S.recipeById = recipeById;
 
     /* Allocations sitting in a customer bin waiting for labels, grouped by order
        because that is how the bins are physically arranged. Built from a plain
@@ -852,14 +877,19 @@ function suggestDraw(l) {
 
 function lineBinsHtml(l) {
   const bins = [];
-  let noBin = false;
+  let noBin = false, dryBin = false;
   for (const { lot } of suggestDraw(l)) {
-    if (lot.bin) { if (!bins.includes(lot.bin)) bins.push(lot.bin); } else noBin = true;
+    // Bagged fresh thread is in the Dry Thread bin even when the lot already
+    // has a back-stock bin; only its wound/shelved stock is in that bin.
+    if (lot.inDryBin && lot.freshDry > 0) { dryBin = true; if (lot.bin && lot.stock > 0 && !bins.includes(lot.bin)) bins.push(lot.bin); }
+    else if (lot.bin) { if (!bins.includes(lot.bin)) bins.push(lot.bin); }
+    else if (lot.inDryBin) dryBin = true; else noBin = true;
   }
-  if (!bins.length) return noBin ? `<span class="line-bins"><span class="line-bin none" title="Lot has no storage bin">dry rack</span></span>` : '';
+  const dryChip = dryBin ? `<span class="line-bin drybin" title="Bagged with its bag sheet in the Dry Thread bin">Dry Thread bin</span>` : '';
+  if (!bins.length) return (noBin || dryBin) ? `<span class="line-bins">${dryChip}${noBin ? `<span class="line-bin none" title="Not bagged yet — still on the dry rack">dry rack</span>` : ''}</span>` : '';
   const shown = bins.slice(0, 2).map(b => `<span class="line-bin" title="Bin">${esc(b)}</span>`).join('');
   const extra = bins.length > 2 ? `<span class="line-bin more" title="${esc(bins.slice(2).join(', '))}">+${bins.length - 2}</span>` : '';
-  return `<span class="line-bins">${shown}${extra}${noBin ? `<span class="line-bin more" title="Some spools are on the dry rack">+rack</span>` : ''}</span>`;
+  return `<span class="line-bins">${shown}${extra}${dryChip}${noBin ? `<span class="line-bin more" title="Some spools are on the dry rack">+rack</span>` : ''}</span>`;
 }
 
 function rowHtml(l) {
@@ -1452,8 +1482,7 @@ function binsHtml(withTitle) {
             ? `<button class="glove ghost" ${lock ? dis : `onclick="markPacked(${b.woId}, null)" title="Mark all ${openItems} remaining colorways labelled and boxed"`}>All ${openItems} done</button>` : ''}`;
           })()}
         </div>
-        ${labelReqHtml(b.customerId)}
-        ${quickLabelBtns(b)}
+        ${labelLineHtml(b)}
         ${S.photos ? SSPhotos.orderBanner(S.photos.order(b.woId)) : ''}
         <div class="bin-items">${rows}${hiddenN > 0 ? `<div class="bin-item" style="color:#8B7D72;font-size:12px;font-style:italic">+ ${hiddenN} other colourway${hiddenN === 1 ? '' : 's'} in this order — search the customer to see them all</div>` : ''}</div>
       </div>`;
@@ -1510,6 +1539,28 @@ function logoChoices(b) {
   const fibs = (L.fibers || []).map(f => FIBER_CODE[String(f).toUpperCase()] || String(f).toUpperCase());
   const sheets = (S.labelSheets || []).filter(t => !fibs.length || t.fibers.some(f => fibs.includes(f)));
   return sheets.map(t => ({ custId, tpl: t.code, label: t.fibers.includes('EN') ? 'E' : 'FF', desc: t.desc, own }));
+}
+/* What this order's labels are, with each side as its own print button:
+   Front (the logo sheet, one per fibre they buy) and Back (the names). */
+function labelLineHtml(b) {
+  const L = (S.custLabels || {})[b.customerId] || {};
+  const none = /^no\b/i;
+  if (none.test(L.front || '') && none.test(L.back || '')) {
+    return `<div class="lab-req special">\u{1F6AB} <b>No labels</b>${L.notes ? ` &middot; ${esc(L.notes)}` : ''}</div>`;
+  }
+  const canPrint = (S.labelSheets || []).length > 0;
+  const front = L.front || 'Squirrely Stash', back = L.back || 'Colourway name';
+  const plainFront = /squirrely/i.test(front), plainBack = /^colou?rway name$/i.test(back);
+  const special = !plainFront || !plainBack || !!L.notes;
+  const logos = canPrint && !none.test(front) ? logoChoices(b) : [];
+  const fbtn = logos.length
+    ? logos.map(c => `<button class="lab-btn${plainFront ? '' : ' hl'}" onclick="quickLogo(${c.custId}, '${esc(c.tpl)}', '${esc(c.label)}', event)" title="Print a full sheet of ${esc(c.desc)}">\u{1F5A8} ${esc(front)}${logos.length > 1 || c.label === 'E' ? ' \u00b7 ' + esc(c.label) : ''}</button>`).join('')
+    : `<b>${esc(front)}</b>`;
+  const bbtn = canPrint && !none.test(back)
+    ? `<button class="lab-btn${plainBack ? '' : ' hl'}" onclick="quickNames(${b.woId}, event)" title="Print this order's ${esc(back)} labels">\u{1F5A8} ${esc(back)}</button>`
+    : `<b>${esc(back)}</b>`;
+  return `<div class="lab-req lab-line${special ? ' special' : ''}"><span class="lab-k">Front</span>${fbtn}<span class="lab-k">Back</span>${bbtn}${
+    L.notes ? `<div class="lab-notes">${esc(L.notes)}</div>` : ''}</div>`;
 }
 function quickLabelBtns(b) {
   if (!(S.labelSheets || []).length) return '';
@@ -1680,6 +1731,7 @@ function printLotSheets(lineId, ev) {
 function setView(v) { S.view = v; S.pbFocus = false; render(); if (v === 'putback') { loadPutBack(true).then(render); } }
 
 const VIEW_HINT = {
+  dry: 'When a colour is dry, bag all of it together with its bag sheet, put the bag in the Dry Thread bin, then tap Bagged. Sheet missing? Tick the colour and print it.',
   wind: 'Pick a line, choose which lots to draw from, then wind and bag it with its slip. Bags can all go in one box for the label table.',
   labels: 'Each bag\u2019s slip says which order. Label it, put it in that order\u2019s box, then tap Labelled \u2192 box.',
   all: 'Everything at once — winding queue on top of what\u2019s waiting on labels.',
@@ -1692,7 +1744,8 @@ function viewBar() {
   const btn = (v, label, n) =>
     `<button class="viewbtn ${S.view === v ? 'on' : ''}" onclick="setView('${v}')">${label}${
       n != null ? ` <span class="n">${n}</span>` : ''}</button>`;
-  return `<div class="viewbar">${btn('wind', '1 · Wind & bag', nWind)}${
+  const nRack = rackGroups().filter(g => g.where === 'rack').length;
+  return `<div class="viewbar">${btn('dry', 'Dry rack', nRack)}${btn('wind', '1 · Wind & bag', nWind)}${
     btn('labels', '2 · Label & box', nBins)}${btn('all', 'Both')}${btn('putback', '↩ Put back')}</div>
     <div class="view-hint">${VIEW_HINT[S.view] || ''}</div>`;
 }
@@ -1947,6 +2000,10 @@ async function undoBox(i) {
 
 function render() {
   const c = document.getElementById('content');
+  if (S.view === 'dry') {
+    c.innerHTML = `<div class="header-title">Wind &amp; Box</div>${viewBar()}${dryRackHtml()}`;
+    return;
+  }
   if (S.view === 'putback') {
     c.innerHTML = `<div class="header-title">Wind &amp; Box</div>${viewBar()}${putBackHtml()}`;
     const box = document.getElementById('pbSearch');
@@ -2089,6 +2146,127 @@ function pbGroups() {
     }
     return g;
   }).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
+/* ── Dry rack ──────────────────────────────────────────────────────────────
+   Dyed thread that hasn't been wound yet, one row per colourway. Once it's
+   dry it goes in one big bag with its bag sheet, into the Dry Thread bin, and
+   is marked Bagged here (Drying_Status = "Dry Thread Bin"), which is what the
+   winding station reads to send the winder to that bin. */
+function rackGroups() {
+  const out = [];
+  Object.entries(S.lotsByRecipe || {}).forEach(([rid, lots]) => {
+    const fresh = lots.filter(l => (l.freshDry || 0) + (l.freshWet || 0) > 0);
+    if (!fresh.length) return;
+    const r = (S.recipeById || {})[rid] || {};
+    const who = [];
+    S.lines.filter(x => String(x.recipeId) === String(rid)).forEach(x => {
+      const n = x.customerName || 'order'; if (!who.includes(n)) who.push(n);
+    });
+    [['rack', fresh.filter(l => !l.inDryBin)], ['bin', fresh.filter(l => l.inDryBin)]].forEach(([where, ls]) => {
+      if (!ls.length) return;
+      out.push({ key: rid + ':' + where, rid: Number(rid), where, name: r.name || `Recipe #${rid}`,
+        fiber: ls[0].fiber, lots: ls, spools: ls.reduce((n, l) => n + (l.freshDry || 0) + (l.freshWet || 0), 0),
+        wet: ls.some(l => l.freshWet > 0), who });
+    });
+  });
+  return out.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+function fmtDay(d) {
+  if (!d) return '';
+  const t = new Date(Number(d) * 1000);
+  return t.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+function dryRackHtml() {
+  const all = rackGroups();
+  const pick = S.rackPick || (S.rackPick = new Set());
+  [...pick].forEach(k => { if (!all.some(g => g.key === k)) pick.delete(k); });
+  const q = normalize(S.rackSearch || '');
+  const shown = q ? all.filter(g => normalize(g.name).includes(q)) : all;
+  const row = g => {
+    const on = pick.has(g.key);
+    const lots = g.lots.map(l => `<span class="rk-lot">${esc(l.lotNumber)} &middot; ${(l.freshDry || 0) + (l.freshWet || 0)}${l.date ? ` &middot; dyed ${fmtDay(l.date)}` : ''}${l.freshWet > 0 ? ' <i>wet rack</i>' : ''}</span>`).join('');
+    const btn = g.where === 'rack'
+      ? `<button class="rk-go" onclick="bagColour('${g.key}')">\u2713 Bagged \u2192 Dry Thread bin</button>`
+      : `<button class="glove ghost rk-back" onclick="unbagColour('${g.key}')" title="It isn't in the Dry Thread bin after all">\u21A9 Still on rack</button>`;
+    return `<div class="rk-row${on ? ' on' : ''}">
+      <label class="rk-tick"><input type="checkbox" ${on ? 'checked' : ''} onchange="rackTick('${g.key}', this.checked)"></label>
+      <div class="rk-main">
+        <div class="rk-name">${esc(g.name)} <span class="fiber-tag">${esc(g.fiber || '')}</span> <span class="rk-n">${g.spools} spool${g.spools === 1 ? '' : 's'}</span></div>
+        <div class="rk-lots">${lots}</div>
+        <div class="rk-who">${g.who.length ? 'For: ' + g.who.map(esc).join(', ') : 'Back stock only'}</div>
+      </div>
+      ${btn}
+    </div>`;
+  };
+  const rack = shown.filter(g => g.where === 'rack'), bin = shown.filter(g => g.where === 'bin');
+  const undo = (S.rackDone || []).map((d, i) => `<div class="rk-done">\u2713 ${esc(d.name)} bagged <button class="glove ghost" onclick="undoBag(${i})">Undo</button></div>`).join('');
+  return `
+    <div class="rk-bar">
+      <input id="rkSearch" class="rk-search" placeholder="Search colourway" value="${esc(S.rackSearch || '')}" oninput="S.rackSearch=this.value; render(); const b=document.getElementById('rkSearch'); b.focus(); b.setSelectionRange(b.value.length,b.value.length)">
+      <button class="glove ghost" onclick="rackTickAll()">${pick.size ? 'Clear ticks' : 'Tick all on rack'}</button>
+      <button class="glove" ${pick.size ? '' : 'disabled'} onclick="printRackSheets()">\u{1F5A8} Bag sheets${pick.size ? ` (${pick.size})` : ''}</button>
+    </div>
+    ${undo}
+    <div class="section-title">On the dry rack <span class="rk-count">${rack.length}</span></div>
+    ${rack.map(row).join('') || `<div class="empty-state">${q ? 'No colourway matches.' : 'Nothing on the dry rack.'}</div>`}
+    <div class="section-title muted">In the Dry Thread bin <span class="rk-count">${bin.length}</span></div>
+    ${bin.map(row).join('') || `<div class="empty-state">${q ? 'No colourway matches.' : 'The Dry Thread bin is empty.'}</div>`}`;
+}
+function rackTick(key, on) { const p = S.rackPick || (S.rackPick = new Set()); on ? p.add(key) : p.delete(key); render(); }
+function rackTickAll() {
+  const p = S.rackPick || (S.rackPick = new Set());
+  if (p.size) p.clear(); else rackGroups().filter(g => g.where === 'rack').forEach(g => p.add(g.key));
+  render();
+}
+async function setDrying(lots, value) {
+  const col = S.cols.LOT.drying;
+  const ids = lots.map(l => l.lotId);
+  const vals = Array.isArray(value) ? value : ids.map(() => value);
+  await grist.docApi.applyUserActions([['BulkUpdateRecord', 'Production_Lots', ids, { [col]: vals }]]);
+}
+async function bagColour(key) {
+  const g = rackGroups().find(x => x.key === key);
+  if (!g || !S.cols.LOT.drying) return;
+  try {
+    await setDrying(g.lots, DRY_BIN);
+    (S.rackDone = S.rackDone || []).unshift({ name: g.name, lots: g.lots.map(l => ({ lotId: l.lotId, was: l.rawStatus || 'Drying - Dry Rack' })) });
+    S.rackDone = S.rackDone.slice(0, 5);
+    if (S.rackPick) S.rackPick.delete(key);
+    showToast(`${g.name} in the Dry Thread bin`);
+    await loadEverything();
+  } catch (e) { console.error(e); showToast('Could not save — see console'); }
+}
+async function unbagColour(key) {
+  const g = rackGroups().find(x => x.key === key);
+  if (!g) return;
+  try { await setDrying(g.lots, 'Drying - Dry Rack'); showToast(`${g.name} back on the rack`); await loadEverything(); }
+  catch (e) { console.error(e); showToast('Could not save — see console'); }
+}
+async function undoBag(i) {
+  const d = (S.rackDone || [])[i]; if (!d) return;
+  try {
+    await setDrying(d.lots, d.lots.map(x => x.was));
+    S.rackDone.splice(i, 1); showToast('Undone'); await loadEverything();
+  } catch (e) { console.error(e); showToast('Undo failed'); }
+}
+/* Same bag sheets as Wind & bag's reprint, for every ticked colourway at once. */
+function printRackSheets() {
+  const gs = rackGroups().filter(g => (S.rackPick || new Set()).has(g.key));
+  if (!gs.length) { showToast('Tick a colourway first'); return; }
+  const rids = [...new Set(gs.map(g => g.rid))];
+  const lots = [...new Set(gs.reduce((a, g) => a.concat(g.lots.map(l => l.lotId)), []))];
+  const old = document.getElementById('printFrame'); if (old) old.remove();
+  const f = document.createElement('iframe');
+  f.id = 'printFrame';
+  f.style.cssText = 'position:fixed;left:-10000px;top:0;width:900px;height:1200px;border:0';
+  window.__ssPrintDone = (n, err) => {
+    if (err) showToast('Could not print: ' + err);
+    setTimeout(() => { const x = document.getElementById('printFrame'); if (x) x.remove(); }, 60000);
+  };
+  f.src = 'print-day.html?embed=1&rids=' + rids.join(',') + '&lots=' + lots.join(',');
+  document.body.appendChild(f);
+  showToast(`Preparing bag sheets for ${gs.length} colourway${gs.length === 1 ? '' : 's'}…`);
 }
 
 function putBackHtml() {
@@ -2529,7 +2707,7 @@ function fillPanel(l) {
       <div class="lot-line">
         <div class="lot-line-info">
           <input type="checkbox" class="lot-pick" ${checked ? 'checked' : ''} onclick="event.stopPropagation()" onchange="pickMatch(${l.lineId}, ${lot.lotId}, this.checked)" title="Tick lots that came out the same colour">
-          ${lot.bin ? `<span class="lot-bin">${esc(lot.bin)}</span>` : `<span class="lot-bin lot-bin-none">no bin</span>`}
+          ${lot.inDryBin && lot.freshDry > 0 ? `<span class="lot-bin lot-bin-dry">Dry Thread bin</span>${lot.bin && lot.stock > 0 ? `<span class="lot-bin">${esc(lot.bin)}</span>` : ''}` : lot.bin ? `<span class="lot-bin">${esc(lot.bin)}</span>` : lot.inDryBin ? `<span class="lot-bin lot-bin-dry">Dry Thread bin</span>` : (lot.freshDry || lot.freshWet) && !lot.stock ? `<span class="lot-bin lot-bin-none">dry rack</span>` : `<span class="lot-bin lot-bin-none">no bin</span>`}
           <span class="lot-line-no">${esc(lot.lotNumber)}</span>
           ${lot.match ? `<span class="st match m${letter}" title="Matched set ${letter}: these lots came out the same colour and can fill one order together">\u{1F517} ${letter}</span>` : ''}
           <span class="st-pair" onclick="event.stopPropagation()">

@@ -2147,7 +2147,33 @@ if (EMBED) {
        plan, with the same SS- bag codes the morning print gave it (codes are
        numbered over the whole day, then only this colourway is printed). */
     const skipping = document.getElementById('wSkip').checked;
-    if (rids.length && BATCHES.some(b => rids.includes(b.rid) && (b.spools > 0 || !skipping))) {
+    /* Several colourways at once (the Dry rack's reprint): the ones still in
+       today's plan get their morning sheets, the rest are built from their
+       lots, as a second print. */
+    const inPlan = rids.filter(r => BATCHES.some(b => b.rid === r && (b.spools > 0 || !skipping)));
+    const lotRid = id => { const A = AFTER_SRC; if (!A) return null; const i = (A.lotT.id || []).indexOf(id); return i < 0 ? null : getRefId(columnAsArray(A.lotT, A.LOT.recipe)[i]); };
+    const rest = inPlan.length ? ids.filter(id => !inPlan.includes(lotRid(id))) : ids;
+    const doAfter = () => {
+      setMode('after');
+      document.getElementById('aWhich').value = 'pick';
+      AFTER_PICK = new Set(rest);
+      document.getElementById('aBag').checked = EMBED.get('bag') === '1';
+      document.getElementById('aSpare').value = EMBED.get('spare') || '0';
+      buildAfter(); render();
+      setTimeout(() => { try { window.focus(); window.print(); } finally {
+        if (window.parent.__ssPrintDone) window.parent.__ssPrintDone(rest.length); } }, 400);
+    };
+    if (inPlan.length && rest.length && rids.length > 1) {
+      EMBED_RIDS = new Set(inPlan);
+      setMode('before');
+      ['wTags', 'wPull'].forEach(id => { document.getElementById(id).checked = false; });
+      document.getElementById('wSheets').checked = true;
+      ['blanks', 'outer', 'spareSheets'].forEach(id => { const el = document.getElementById(id); if (el) el.value = '0'; });
+      render();
+      setTimeout(() => { try { window.focus(); window.print(); } catch (e) {} EMBED_RIDS = null; doAfter(); }, 400);
+      return;
+    }
+    if (inPlan.length) {
       EMBED_RIDS = new Set(rids);
       setMode('before');
       ['wTags', 'wPull'].forEach(id => { document.getElementById(id).checked = false; });
