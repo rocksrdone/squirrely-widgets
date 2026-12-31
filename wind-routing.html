@@ -152,7 +152,7 @@
   .glove:active { transform:translateY(1px); }
   .glove:disabled { opacity:.35; cursor:default; }
   .glove.sort { background:var(--warn-bg); border-color:var(--warn-text); color:var(--warn-text); }
-  .glove.pack { background:var(--done-bg); border-color:var(--done-text); color:var(--done-text); }
+  .glove.pack { background:#3F6B6B; border-color:#3F6B6B; color:#fff; }  /* main action = teal; green is only for "done" */
   .glove.ghost { background:white; color:#6B5E52; }
   .glove.danger { background:#8B3A2A; color:#fff; border-color:#8B3A2A; }
   button.mini { background:var(--teal); color:white; border:0; border-radius:5px; padding:7px 11px;
@@ -270,8 +270,18 @@
   .tag.bump { background:#FBECC9; color:#8B6A00; }
   .fill-panel { background:var(--teal-light); border:2px solid #4D6B68; border-top:0; border-radius:0 0 6px 6px; padding:9px; margin:0 0 8px; }
   .st { font-size:12px; font-weight:700; padding:1px 7px; border-radius:10px; }
-  .st.hank { background:#F6E7C8; color:#7A5A12; }
-  .st.wound { background:#DDEBE3; color:#2D5A3D; }
+  /* Status pills — one meaning per colour, everywhere:
+     green = done · gold = needs you · red = fix this · blue = ready / in progress
+     tan = waiting on an earlier step · grey = not applicable */
+  .pill { display:inline-block; font-size:11px; font-weight:700; padding:1px 8px; border-radius:10px; margin-left:4px; vertical-align:1px; white-space:nowrap; }
+  .pill.done  { background:#DDEBE3; color:#2D5A3D; }
+  .pill.need  { background:#FBECC9; color:#7A5A12; }
+  .pill.fix   { background:#F5D8DC; color:#A01830; }
+  .pill.wound { background:#DCE8F5; color:#2F4F7A; }
+  .pill.hank  { background:#EDE3D6; color:#6B4E2E; }
+  .pill.off   { background:#F1EEEA; color:#9A8E82; }
+  .st.hank { background:#EDE3D6; color:#6B4E2E; }
+  .st.wound { background:#DCE8F5; color:#2F4F7A; }
   .lot-menu { margin:0 0 6px; padding:8px 10px; background:#fff; border:1px solid #CFE0DE; border-radius:8px; }
   .lm-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:3px 0; font-size:13px; }
   .lm-row input { width:64px; }
@@ -1449,13 +1459,12 @@ function binsHtml(withTitle) {
       if (showMode === 'hank') it = { ...it, qty: 0, boxedQty: 0 };
       const hankRow = it.hankQty > 0 ? `<div class="bin-item">
            <span class="bin-item-name">${esc(it.name)} <span class="bin-item-qty">&times;${it.hankQty}</span>
-             <span style="font-size:11px;color:#B07D2A;font-weight:600"> still in hank &mdash; being wound on the Wind &amp; bag tab</span> ${photoBadge(lineIdOfKey(it.key), true)}</span>
+             <span class="pill hank" title="Still in hank — being wound on the Wind &amp; bag tab">hank</span> ${photoBadge(lineIdOfKey(it.key), true)}</span>
          </div>` : '';
       if (it.qty === 0 && it.hankQty > 0) return hankRow;
       if (it.qty === 0) {
         return `<div class="bin-item done">
-           <span class="bin-item-name">${esc(it.name)} &times;${it.boxedQty} ${photoBadge(lineIdOfKey(it.key), true)}</span>
-           <span class="bin-item-tick">&#10003; boxed</span>
+           <span class="bin-item-name">${esc(it.name)} &times;${it.boxedQty} <span class="pill done">&#10003; boxed</span> ${photoBadge(lineIdOfKey(it.key), true)}</span>
          </div>`;
       }
       // One tap per colourway. Bags come off the winder into one box with
@@ -1465,7 +1474,7 @@ function binsHtml(withTitle) {
       const labelBtn = `<button class="glove pack" onclick="markPacked(${b.woId}, '${it.key}')"
              title="Labels are on these ${it.qty} spool${it.qty === 1 ? '' : 's'} and they're in ${esc(bin || 'the order')}'s box">Labelled &rarr; box</button>`;
       return hankRow + `<div class="bin-item">
-           <span class="bin-item-name">${esc(it.name)} <span class="bin-item-qty">&times;${it.qty}</span> ${photoBadge(lineIdOfKey(it.key), true)}</span>
+           <span class="bin-item-name">${esc(it.name)} <span class="bin-item-qty">&times;${it.qty}</span> <span class="pill wound" title="Wound — ready to label">wound</span> ${photoBadge(lineIdOfKey(it.key), true)}</span>
            <span class="bin-btns">${sortBtn}${labelBtn}</span>
          </div>`;
     }).join('');
@@ -1482,7 +1491,7 @@ function binsHtml(withTitle) {
           <div class="bin-who">
             <div><span class="bin-name">${esc(b.customerName || 'order')}</span></div>
             <div class="bin-meta">${esc(b.orderNumber || '')}${b.orderNumber ? ' &middot; ' : ''}${
-              b.total} spool${b.total === 1 ? '' : 's'} still to label${b.hank ? ` &middot; ${b.hank} still in hank` : ''}${progress}</div>
+              b.total} spool${b.total === 1 ? '' : 's'} still to label${b.hank ? ` &middot; ${b.hank} in hank` : ''}${progress}</div>
           </div>
           ${(() => {
             /* The "All …" buttons act on the WHOLE order. While a colourway
