@@ -250,6 +250,10 @@
   .lab-k:first-child { margin-left:0; }
   .lab-btn { border:1.5px solid #3F6B6B; background:#fff; color:#2F5D62; border-radius:6px; padding:4px 10px; font-size:13px; font-weight:700; cursor:pointer; }
   .lab-btn:hover { background:#E6F0EF; }
+  .photo-need { background:#F2C14E; border:1px solid #D9A62E; color:#4A3708; font-weight:700; font-size:11px; padding:3px 10px; border-radius:6px; cursor:pointer; margin-left:4px; }
+  .photo-need:hover { background:#E9B53C; }
+  .lab-btn.barcode { background:#1F1A16; border-color:#1F1A16; color:#fff; letter-spacing:.02em; }
+  .lab-btn .bc-ico { font-family:monospace; letter-spacing:-1px; margin-right:3px; }
   .lab-btn.hl { background:#3D3229; border-color:#3D3229; color:#fff; }
   .line-bins { display:flex; gap:4px; flex:none; align-items:center; margin-left:auto; margin-right:12px; }
   .line-bin { font-family:'DM Mono', ui-monospace, monospace; font-size:22px; font-weight:700; line-height:1.1;
@@ -1565,23 +1569,30 @@ function logoChoices(b) {
    Front (the logo sheet, one per fibre they buy) and Back (the names). */
 function labelLineHtml(b) {
   const L = (S.custLabels || {})[b.customerId] || {};
-  const none = /^no\b/i;
-  if (none.test(L.front || '') && none.test(L.back || '')) {
-    return `<div class="lab-req special">\u{1F6AB} <b>No labels</b>${L.notes ? ` &middot; ${esc(L.notes)}` : ''}</div>`;
-  }
   const canPrint = (S.labelSheets || []).length > 0;
-  const front = L.front || 'Squirrely Stash', back = L.back || 'Colourway name';
-  const plainFront = /squirrely/i.test(front), plainBack = /^colou?rway name$/i.test(back);
-  const special = !plainFront || !plainBack || !!L.notes;
-  const logos = canPrint && !none.test(front) ? logoChoices(b) : [];
-  const fbtn = logos.length
-    ? logos.map(c => `<button class="lab-btn${plainFront ? '' : ' hl'}" onclick="quickLogo(${c.custId}, '${esc(c.tpl)}', '${esc(c.label)}', event)" title="Print a full sheet of ${esc(c.desc)}">\u{1F5A8} ${esc(front)}${logos.length > 1 || c.label === 'E' ? ' \u00b7 ' + esc(c.label) : ''}</button>`).join('')
-    : `<b>${esc(front)}</b>`;
-  const bbtn = canPrint && !none.test(back)
-    ? `<button class="lab-btn${plainBack ? '' : ' hl'}" onclick="quickNames(${b.woId}, event)" title="Print this order's ${esc(back)} labels">\u{1F5A8} ${esc(back)}</button>`
-    : `<b>${esc(back)}</b>`;
-  return `<div class="lab-req lab-line${special ? ' special' : ''}"><span class="lab-k">Front</span>${fbtn}<span class="lab-k">Back</span>${bbtn}${
-    L.notes ? `<div class="lab-notes">${esc(L.notes)}</div>` : ''}</div>`;
+  const none = v => /^no\b/i.test(v), custom = v => /^custom\b(?!er)|see notes/i.test(v);
+  const bad = v => `<span class="pill fix" title="Set this on the customer's record (Label_Front_Logo / Label_Back_Style)">not set — fix customer</span>`;
+  const front = L.front, back = L.back;
+  let fh;
+  if (!front) fh = bad();
+  else if (none(front)) fh = `<span class="pill off">No label</span>`;
+  else if (custom(front)) fh = `<span class="pill need">${esc(front)}</span>`;
+  else {
+    const logos = canPrint ? logoChoices(b) : [];
+    fh = logos.length
+      ? logos.map(c => `<button class="lab-btn" onclick="quickLogo(${c.custId}, '${esc(c.tpl)}', '${esc(c.label)}', event)" title="Print a full sheet of ${esc(c.desc)}">\u{1F5A8} ${esc(front)}${logos.length > 1 || c.label === 'E' ? ' \u00b7 ' + esc(c.label) : ''}</button>`).join('')
+      : `<span class="pill off">${esc(front)}</span>`;
+  }
+  let bh;
+  if (!back) bh = bad();
+  else if (none(back)) bh = `<span class="pill off">No label</span>`;
+  else if (custom(back)) bh = `<span class="pill need">${esc(back)}</span>`;
+  else if (!canPrint) bh = `<span class="pill off">${esc(back)}</span>`;
+  else if (/barcode/i.test(back)) bh = `<button class="lab-btn barcode" onclick="quickNames(${b.woId}, event)" title="${esc(back)} — this customer's own barcodes">\u{1F5A8} <span class="bc-ico">\u2759\u2758\u2759\u2759</span> BARCODE labels</button>`;
+  else bh = `<button class="lab-btn" onclick="quickNames(${b.woId}, event)" title="Print this order's ${esc(back)} labels">\u{1F5A8} ${esc(back)}</button>`;
+  const odd = !front || !back || custom(front) || custom(back) || /barcode/i.test(back) || !!L.notes;
+  return `<div class="lab-req lab-line${odd ? ' special' : ''}"><span class="lab-k">Front</span>${fh}<span class="lab-k">Back</span>${bh}${
+    L.notes ? `<div class="lab-notes">\u270E ${esc(L.notes)}</div>` : ''}</div>`;
 }
 function quickLabelBtns(b) {
   if (!(S.labelSheets || []).length) return '';
@@ -1783,13 +1794,14 @@ function photoBadge(lineId, withBtn) {
   if (!L || L.state === 'none') return '';
   const btn = !withBtn ? ''
     : L.state === 'needed'
-      ? ` <button class="glove ghost" style="padding:2px 8px;font-size:10px" onclick="event.stopPropagation(); pickPhoto(${lineId})">&#128444; pick photo</button>`
+      ? ` <button class="photo-need" onclick="event.stopPropagation(); pickPhoto(${lineId})" title="This order wants photos — pick the one that matches">&#128247; Pick photo</button>`
     // Already picked (or "already have one"): still changeable until it ships,
     // e.g. after a tweak to the photo or a better match turns up.
     : (L.state === 'done' || L.state === 'skip')
       ? ` <button class="glove ghost" style="padding:2px 8px;font-size:10px" onclick="event.stopPropagation(); pickPhoto(${lineId}, true)" title="Pick a different photo, or take this one back">&#128444; change photo</button>`
       : '';
-  return SSPhotos.lineBadge(L) + btn;
+  // A gold "Pick photo" button says it all; the "photo wanted" badge would repeat it.
+  return (withBtn && L.state === 'needed' ? '' : SSPhotos.lineBadge(L)) + btn;
 }
 function photoPromptHtml(lineId, afterWind) {
   const L = S.photos && lineId ? S.photos.line(lineId) : null;
